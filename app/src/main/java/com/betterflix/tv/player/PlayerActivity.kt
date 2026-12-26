@@ -1146,7 +1146,6 @@ class PlayerActivity : AppCompatActivity() {
                 .background(bg)
                 .border(if (focused) 2.dp else 1.dp, if (focused) Color.White else if (selected) Color(0xFF38BDF8) else Color(0xFF334155), RoundedCornerShape(12.dp))
                 .onFocusChanged { focused = it.isFocused }
-                .focusable()
                 .clickable(onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
@@ -1179,7 +1178,6 @@ class PlayerActivity : AppCompatActivity() {
                 .background(bg)
                 .border(if (focused) 2.dp else 1.dp, if (focused) Color.White else Color(0xFF334155), RoundedCornerShape(10.dp))
                 .onFocusChanged { focused = it.isFocused }
-                .focusable()
                 .clickable(onClick = onClick)
                 .padding(horizontal = 11.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically

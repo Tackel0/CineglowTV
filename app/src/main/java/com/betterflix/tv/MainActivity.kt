@@ -103,6 +103,7 @@ import com.betterflix.tv.data.VideoQualityPreference
 import com.betterflix.tv.data.WatchProgress
 import com.betterflix.tv.player.PlayerActivity
 import com.betterflix.tv.ui.components.RemotePosterImage
+import com.betterflix.tv.ui.screens.CloudStreamDetailScreen
 import com.betterflix.tv.ui.theme.BetterFlixTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -222,8 +223,15 @@ class MainActivity : ComponentActivity() {
         val uBlockStatus by app.geckoManager.uBlockStatus.collectAsState()
 
         var homeCatalog by remember { mutableStateOf<List<CatalogItem>>(StremioAddonClient.builtInCatalog()) }
+        var popularSeries by remember { mutableStateOf<List<CatalogItem>>(emptyList()) }
+        var popularMovies by remember { mutableStateOf<List<CatalogItem>>(emptyList()) }
+
         LaunchedEffect(addons) {
             homeCatalog = StremioAddonClient.searchAcrossAddons(addons, "")
+        }
+        LaunchedEffect(Unit) {
+            launch { popularSeries = StremioAddonClient.fetchPopularSeries() }
+            launch { popularMovies = StremioAddonClient.fetchPopularMovies() }
         }
 
         BackHandler(enabled = selectedCatalogItem != null || currentTab != NavTab.HOME) {
@@ -242,12 +250,49 @@ class MainActivity : ComponentActivity() {
             val isPortraitTablet = maxWidth < 700.dp
 
             if (selectedCatalogItem != null) {
-                MediaDetailScreen(
-                    item = selectedCatalogItem!!,
+                val chosen = selectedCatalogItem!!
+                CloudStreamDetailScreen(
+                    item = chosen,
                     addons = addons,
+                    webSources = sources.filterNot { it.isDirectStream },
                     settings = settings,
+                    isInLibrary = app.repository.isInLibrary("", chosen.id),
                     isCompact = isPortraitTablet,
-                    onBack = { selectedCatalogItem = null }
+                    onBack = { selectedCatalogItem = null },
+                    onToggleLibrary = { m ->
+                        app.repository.toggleLibraryItem(
+                            title = m.title,
+                            url = "",
+                            posterUrl = m.posterUrl,
+                            type = m.type,
+                            addonId = m.addonId,
+                            mediaId = m.id
+                        )
+                    },
+                    onOpenExtensions = {
+                        selectedCatalogItem = null
+                        app.companionServer.refreshAddress()
+                        currentTab = NavTab.EXTENSIONS
+                    },
+                    onSearchOnWebsite = { src, q ->
+                        selectedCatalogItem = null
+                        openSource(src, initialSearch = q)
+                    },
+                    onPlayStream = { st, allStreams, playTitle, nextEpTitle ->
+                        PlayerActivity.start(
+                            context = this@MainActivity,
+                            streamUrl = st.url,
+                            title = playTitle,
+                            mimeType = st.mimeType,
+                            headers = st.headers,
+                            subtitleUrls = st.subtitles.map { it.url },
+                            alternativeStreamUrls = allStreams.map { it.url },
+                            alternativeStreamLabels = allStreams.map { "${it.qualityLabel} • ${it.title}" },
+                            alternativeStreamMimes = allStreams.map { it.mimeType },
+                            resumePositionMs = app.repository.findResumePosition(st.url),
+                            nextEpisodeTitle = nextEpTitle
+                        )
+                    }
                 )
             } else if (isPortraitTablet) {
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -261,6 +306,8 @@ class MainActivity : ComponentActivity() {
                             library = library,
                             recent = recent,
                             homeCatalog = homeCatalog,
+                            popularSeries = popularSeries,
+                            popularMovies = popularMovies,
                             settings = settings,
                             serverUrl = serverUrl,
                             uBlockStatus = uBlockStatus,
@@ -333,6 +380,8 @@ class MainActivity : ComponentActivity() {
                             library = library,
                             recent = recent,
                             homeCatalog = homeCatalog,
+                            popularSeries = popularSeries,
+                            popularMovies = popularMovies,
                             settings = settings,
                             serverUrl = serverUrl,
                             uBlockStatus = uBlockStatus,
@@ -355,6 +404,8 @@ class MainActivity : ComponentActivity() {
         library: List<LibraryItem>,
         recent: List<StreamingSource>,
         homeCatalog: List<CatalogItem>,
+        popularSeries: List<CatalogItem>,
+        popularMovies: List<CatalogItem>,
         settings: AppSettings,
         serverUrl: String,
         uBlockStatus: String,
@@ -367,6 +418,8 @@ class MainActivity : ComponentActivity() {
                 continueWatching = continueWatching,
                 sources = sources,
                 homeCatalog = homeCatalog,
+                popularSeries = popularSeries,
+                popularMovies = popularMovies,
                 settings = settings,
                 uBlockStatus = uBlockStatus,
                 onGoSearch = { onSelectTab(NavTab.SEARCH) },
@@ -408,6 +461,8 @@ class MainActivity : ComponentActivity() {
         continueWatching: List<WatchProgress>,
         sources: List<StreamingSource>,
         homeCatalog: List<CatalogItem>,
+        popularSeries: List<CatalogItem>,
+        popularMovies: List<CatalogItem>,
         settings: AppSettings,
         uBlockStatus: String,
         onGoSearch: () -> Unit,
@@ -522,7 +577,52 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // 2. MEINE STREAMING-WEBSITES & QUELLEN
+            // 2. BELIEBTE SERIEN (CloudStream 2:3 HD Poster Row)
+            if (popularSeries.isNotEmpty()) {
+                item {
+                    Column {
+                        Text("🔥 Beliebte Serien", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            items(popularSeries, key = { "ser:${it.id}" }) { cat ->
+                                VerticalPosterCard(item = cat) { onOpenCatalogItem(cat) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. BELIEBTE FILME (CloudStream 2:3 HD Poster Row)
+            if (popularMovies.isNotEmpty()) {
+                item {
+                    Column {
+                        Text("🎬 Beliebte Filme", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            items(popularMovies, key = { "mov:${it.id}" }) { cat ->
+                                VerticalPosterCard(item = cat) { onOpenCatalogItem(cat) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. OPEN CINEMA & ADDON KATALOG (Instant Playable 2-Season Demo Series + Movies!)
+            if (homeCatalog.isNotEmpty()) {
+                item {
+                    Column {
+                        Text("🎞️ Open Cinema 4K & Addon-Katalog", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            items(homeCatalog, key = { "${it.type}:${it.id}" }) { cat ->
+                                CatalogPosterCard(item = cat) { onOpenCatalogItem(cat) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. MEINE STREAMING-WEBSITES & QUELLEN
             item {
                 Column {
                     Text("📺 Meine Streaming-Websites & Quellen", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
@@ -530,21 +630,6 @@ class MainActivity : ComponentActivity() {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         itemsIndexed(sources, key = { _, s -> s.id }) { idx, src ->
                             CleanSourceCard(rank = idx + 1, source = src) { openSource(src) }
-                        }
-                    }
-                }
-            }
-
-            // 3. KATALOG (Addons & Open Cinema 4K)
-            if (homeCatalog.isNotEmpty()) {
-                item {
-                    Column {
-                        Text("🎬 Katalog & Player-Demos (Addons)", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                        Spacer(modifier = Modifier.height(10.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            items(homeCatalog, key = { "${it.type}:${it.id}" }) { cat ->
-                                CatalogPosterCard(item = cat) { onOpenCatalogItem(cat) }
-                            }
                         }
                     }
                 }
@@ -565,9 +650,9 @@ class MainActivity : ComponentActivity() {
         var searching by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
         val hPad = if (isCompact) 18.dp else 34.dp
-        val searchFocus = remember { FocusRequester() }
+        val searchBtnFocus = remember { FocusRequester() }
 
-        LaunchedEffect(Unit) { runCatching { searchFocus.requestFocus() } }
+        LaunchedEffect(Unit) { runCatching { searchBtnFocus.requestFocus() } }
 
         fun runAddonSearch() {
             scope.launch {
@@ -608,7 +693,7 @@ class MainActivity : ComponentActivity() {
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { runAddonSearch() }),
-                        modifier = Modifier.weight(1f).focusRequester(searchFocus),
+                        modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White,
@@ -619,7 +704,7 @@ class MainActivity : ComponentActivity() {
                             unfocusedBorderColor = Color(0xFF334155)
                         )
                     )
-                    FocusButton(Icons.Default.Search, "Suchen", accent = true) { runAddonSearch() }
+                    FocusButton(Icons.Default.Search, "Suchen", accent = true, modifier = Modifier.focusRequester(searchBtnFocus)) { runAddonSearch() }
                 }
             }
 
@@ -632,7 +717,7 @@ class MainActivity : ComponentActivity() {
                         Spacer(modifier = Modifier.height(10.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             items(addonResults) { item ->
-                                CatalogPosterCard(item) { onOpenCatalogItem(item) }
+                                VerticalPosterCard(item) { onOpenCatalogItem(item) }
                             }
                         }
                     }
@@ -1232,6 +1317,47 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun VerticalPosterCard(item: CatalogItem, onClick: () -> Unit) {
+        var focused by remember { mutableStateOf(false) }
+        val scale by animateFloatAsState(if (focused) 1.06f else 1f, label = "vPoster")
+        Column(
+            modifier = Modifier
+                .width(152.dp)
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .clip(RoundedCornerShape(13.dp))
+                .background(if (focused) Color(0xFFE50914) else Color(0xFF121826))
+                .border(if (focused) 2.5.dp else 1.dp, if (focused) Color.White else Color(0xFF26334D), RoundedCornerShape(13.dp))
+                .onFocusChanged { focused = it.isFocused }
+                .clickable(onClick = onClick)
+        ) {
+            Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
+                RemotePosterImage(url = item.posterUrl, modifier = Modifier.fillMaxSize())
+                if (item.rating.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xCC0A0F1A))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("★ ${item.rating}", color = Color(0xFFFACC15), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                Text(item.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = item.year.ifBlank { item.type.uppercase() },
+                    color = if (focused) Color(0xFFFFE4E6) else Color(0xFF94A3B8),
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+
+    @Composable
     private fun CatalogPosterCard(item: CatalogItem, onClick: () -> Unit) {
         var focused by remember { mutableStateOf(false) }
         val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "catCard")
@@ -1243,7 +1369,6 @@ class MainActivity : ComponentActivity() {
                 .background(if (focused) Color(0xFFE50914) else Color(0xFF121826))
                 .border(if (focused) 2.5.dp else 1.dp, if (focused) Color.White else Color(0xFF26334D), RoundedCornerShape(14.dp))
                 .onFocusChanged { focused = it.isFocused }
-                .focusable()
                 .clickable(onClick = onClick)
         ) {
             RemotePosterImage(
@@ -1274,7 +1399,6 @@ class MainActivity : ComponentActivity() {
                     .background(if (focused) Color(0xFF1F293B) else Color(0xFF121826))
                     .border(if (focused) 2.5.dp else 1.dp, if (focused) Color(0xFFE50914) else Color(0xFF2B3852), RoundedCornerShape(15.dp))
                     .onFocusChanged { focused = it.isFocused }
-                    .focusable()
                     .clickable(onClick = onResume)
                     .padding(15.dp)
             ) {
@@ -1307,7 +1431,6 @@ class MainActivity : ComponentActivity() {
                 .background(if (focused) Color(0xFFE50914) else Color(0xFF121826))
                 .border(if (focused) 2.5.dp else 1.dp, if (focused) Color.White else Color(0xFF26334D), RoundedCornerShape(15.dp))
                 .onFocusChanged { focused = it.isFocused }
-                .focusable()
                 .clickable(onClick = onClick)
                 .padding(16.dp)
         ) {
@@ -1334,7 +1457,6 @@ class MainActivity : ComponentActivity() {
                 .background(if (focused) Color(0xFFE50914) else Color(0xFF121826))
                 .border(if (focused) 2.dp else 1.dp, if (focused) Color.White else Color(0xFF243047), RoundedCornerShape(12.dp))
                 .onFocusChanged { focused = it.isFocused }
-                .focusable()
                 .clickable(onClick = onClick)
                 .padding(14.dp)
         ) {
@@ -1360,7 +1482,6 @@ class MainActivity : ComponentActivity() {
                 .background(bg)
                 .border(if (focused) 2.dp else if (selected) 1.dp else 0.dp, if (focused) Color.White else if (selected) Color(0xFFE50914) else Color.Transparent, RoundedCornerShape(12.dp))
                 .onFocusChanged { focused = it.isFocused }
-                .focusable()
                 .clickable(onClick = onClick)
                 .padding(vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -1402,7 +1523,6 @@ class MainActivity : ComponentActivity() {
                 .background(bg)
                 .border(if (focused) 2.dp else 1.dp, if (focused) Color.White else Color(0xFF334155), RoundedCornerShape(11.dp))
                 .onFocusChanged { focused = it.isFocused }
-                .focusable()
                 .clickable(onClick = onClick)
                 .padding(horizontal = 13.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1426,7 +1546,6 @@ class MainActivity : ComponentActivity() {
                 .background(if (focused) Color(0xFFE50914) else Color(0xFF1A2234))
                 .border(if (focused) 2.dp else 1.dp, if (focused) Color.White else Color(0xFF334155), RoundedCornerShape(12.dp))
                 .onFocusChanged { focused = it.isFocused }
-                .focusable()
                 .clickable(onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1446,7 +1565,6 @@ class MainActivity : ComponentActivity() {
                 .background(if (focused) Color(0xFFE50914) else Color(0xFF1E293B))
                 .border(1.dp, if (focused) Color.White else Color(0xFF334155), RoundedCornerShape(8.dp))
                 .onFocusChanged { focused = it.isFocused }
-                .focusable()
                 .clickable(onClick = onClick)
                 .padding(7.dp)
         ) {

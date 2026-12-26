@@ -32,11 +32,12 @@ import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 
 private object PosterCache {
-    val lru = LruCache<String, ImageBitmap>(100)
+    val lru = LruCache<String, ImageBitmap>(160)
     val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 }
 
@@ -44,25 +45,31 @@ private object PosterCache {
 fun RemotePosterImage(
     url: String,
     referer: String = "",
+    cookie: String = "",
     modifier: Modifier = Modifier
 ) {
     var bitmap by remember(url) { mutableStateOf(if (url.isNotBlank()) PosterCache.lru.get(url) else null) }
 
-    LaunchedEffect(url) {
+    LaunchedEffect(url, cookie) {
         if (url.isBlank() || bitmap != null) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
             try {
                 val reqBuilder = Request.Builder()
                     .url(url)
                     .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0")
-                    .header("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.8")
+                    .header("Accept", "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8")
                 if (referer.isNotBlank()) {
                     reqBuilder.header("Referer", referer)
                 }
+                if (cookie.isNotBlank()) {
+                    reqBuilder.header("Cookie", cookie)
+                }
                 PosterCache.client.newCall(reqBuilder.build()).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
+                    val ct = resp.header("Content-Type").orEmpty().lowercase()
+                    if (ct.contains("text/html")) return@use null
                     val bytes = resp.body?.bytes() ?: return@use null
-                    if (bytes.isEmpty()) return@use null
+                    if (bytes.size < 128) return@use null
                     val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         runCatching {
                             val src = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
@@ -70,8 +77,8 @@ fun RemotePosterImage(
                                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                                 val w = info.size.width
                                 val h = info.size.height
-                                if (w > 640 && h > 0) {
-                                    decoder.setTargetSize(640, (h * 640f / w).toInt().coerceAtLeast(1))
+                                if (w > 780 && h > 0) {
+                                    decoder.setTargetSize(780, (h * 780f / w).toInt().coerceAtLeast(1))
                                 }
                             }
                         }.getOrNull()
@@ -92,7 +99,7 @@ fun RemotePosterImage(
 
     Box(
         modifier = modifier.background(
-            Brush.linearGradient(listOf(Color(0xFF1B2438), Color(0xFF101624)))
+            Brush.linearGradient(listOf(Color(0xFF1D263B), Color(0xFF101624)))
         ),
         contentAlignment = Alignment.Center
     ) {

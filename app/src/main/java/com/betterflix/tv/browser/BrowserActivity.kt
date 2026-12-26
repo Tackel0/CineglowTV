@@ -484,6 +484,7 @@ class BrowserActivity : AppCompatActivity() {
         val cards by app.geckoManager.pageCards.collectAsState()
         val episodes by app.geckoManager.pageEpisodes.collectAsState()
         val servers by app.geckoManager.pageServers.collectAsState()
+        val pageCookie by app.geckoManager.pageCookie.collectAsState()
         val blockedCount by app.geckoManager.blockedAdsCount.collectAsState()
         val uBlockStatus by app.geckoManager.uBlockStatus.collectAsState()
         val scanning by isScanningServers.collectAsState()
@@ -763,8 +764,14 @@ class BrowserActivity : AppCompatActivity() {
                                         ServerOptionCard(
                                             server = srv,
                                             onClick = {
+                                                app.geckoManager.clearStreamsOnly()
                                                 statusNotice.value = "📡 Lade Quelle „${srv.label}“..."
-                                                app.geckoManager.activateServerOption(srv.id)
+                                                if (srv.targetUrl.startsWith("http") && srv.targetUrl != url) {
+                                                    geckoSession.loadUri(srv.targetUrl)
+                                                } else {
+                                                    app.geckoManager.activateServerOption(srv.id)
+                                                    app.geckoManager.triggerEmbeddedPlayerPlay()
+                                                }
                                             }
                                         )
                                     }
@@ -773,9 +780,17 @@ class BrowserActivity : AppCompatActivity() {
                         }
                     }
 
-                    // 3. DETECTED SEASONS & EPISODES
+                    // 3. DETECTED SEASONS & EPISODES (with Season Filter Tabs!)
                     if (episodes.isNotEmpty()) {
                         item {
+                            val distinctSeasons = episodes.mapNotNull { it.season }.distinct().sorted()
+                            var chosenSeason by remember(distinctSeasons) { mutableStateOf(distinctSeasons.firstOrNull()) }
+                            val shownEpisodes = if (chosenSeason != null && distinctSeasons.size > 1) {
+                                episodes.filter { it.season == chosenSeason }
+                            } else {
+                                episodes
+                            }
+
                             Column {
                                 Text(
                                     text = "📺 Staffeln & Folgen (${episodes.size})",
@@ -783,13 +798,27 @@ class BrowserActivity : AppCompatActivity() {
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold
                                 )
+                                if (distinctSeasons.size > 1) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(distinctSeasons) { sNum ->
+                                            SmallPillButton(
+                                                icon = Icons.Default.Tv,
+                                                label = "Staffel $sNum",
+                                                accent = chosenSeason == sNum,
+                                                onClick = { chosenSeason = sNum }
+                                            )
+                                        }
+                                    }
+                                }
                                 Spacer(modifier = Modifier.height(10.dp))
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    items(episodes) { ep ->
+                                    items(shownEpisodes) { ep ->
                                         EpisodeChipCard(
                                             episode = ep,
                                             onClick = {
                                                 statusNotice.value = "📺 Öffne ${ep.label}..."
+                                                app.geckoManager.resetPageDetections()
                                                 geckoSession.loadUri(ep.url)
                                             }
                                         )
@@ -819,9 +848,11 @@ class BrowserActivity : AppCompatActivity() {
                                     MediaPosterCard(
                                         item = card,
                                         referer = url,
+                                        cookie = pageCookie,
                                         modifier = Modifier.weight(1f),
                                         onClick = {
                                             statusNotice.value = "🎬 Öffne „${card.title}“..."
+                                            app.geckoManager.resetPageDetections()
                                             geckoSession.loadUri(card.url)
                                         }
                                     )
@@ -889,7 +920,6 @@ class BrowserActivity : AppCompatActivity() {
                     shape = RoundedCornerShape(14.dp)
                 )
                 .onFocusChanged { focused = it.isFocused }
-                .focusable()
                 .clickable(onClick = onClick)
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -935,7 +965,6 @@ class BrowserActivity : AppCompatActivity() {
                     shape = RoundedCornerShape(12.dp)
                 )
                 .onFocusChanged { focused = it.isFocused }
-                .focusable()
                 .clickable(onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -975,7 +1004,6 @@ class BrowserActivity : AppCompatActivity() {
                     shape = RoundedCornerShape(12.dp)
                 )
                 .onFocusChanged { focused = it.isFocused }
-                .focusable()
                 .clickable(onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
@@ -993,6 +1021,7 @@ class BrowserActivity : AppCompatActivity() {
     private fun MediaPosterCard(
         item: WebSearchItem,
         referer: String,
+        cookie: String,
         modifier: Modifier = Modifier,
         onClick: () -> Unit
     ) {
@@ -1009,12 +1038,12 @@ class BrowserActivity : AppCompatActivity() {
                     shape = RoundedCornerShape(14.dp)
                 )
                 .onFocusChanged { focused = it.isFocused }
-                .focusable()
                 .clickable(onClick = onClick)
         ) {
             RemotePosterImage(
                 url = item.imageUrl,
                 referer = referer,
+                cookie = cookie,
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 10f)
@@ -1057,7 +1086,6 @@ class BrowserActivity : AppCompatActivity() {
                     shape = RoundedCornerShape(10.dp)
                 )
                 .onFocusChanged { focused = it.isFocused }
-                .focusable()
                 .clickable(onClick = onClick)
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically

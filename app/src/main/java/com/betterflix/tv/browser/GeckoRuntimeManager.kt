@@ -47,6 +47,9 @@ class GeckoRuntimeManager(
     private val _pageServers = MutableStateFlow<List<WebServerOption>>(emptyList())
     val pageServers: StateFlow<List<WebServerOption>> = _pageServers.asStateFlow()
 
+    private val _pageCookie = MutableStateFlow("")
+    val pageCookie: StateFlow<String> = _pageCookie.asStateFlow()
+
     private val _blockedAdsCount = MutableStateFlow(0)
     val blockedAdsCount: StateFlow<Int> = _blockedAdsCount.asStateFlow()
 
@@ -253,6 +256,9 @@ class GeckoRuntimeManager(
     }
 
     private fun parsePageCatalog(json: JSONObject) {
+        val cookie = json.optString("pageCookie", "")
+        if (cookie.isNotBlank()) _pageCookie.value = cookie
+
         val cardsArr = json.optJSONArray("cards") ?: JSONArray()
         val cards = mutableListOf<WebSearchItem>()
         for (i in 0 until cardsArr.length()) {
@@ -319,6 +325,11 @@ class GeckoRuntimeManager(
         current.add(0, stream)
         val ranked = current.sortedByDescending { scoreStream(it) }.take(24)
         _detectedStreams.value = ranked
+    }
+
+    fun clearStreamsOnly() {
+        _detectedStreams.value = emptyList()
+        _detectedSubtitles.value = emptyList()
     }
 
     fun resetPageDetections() {

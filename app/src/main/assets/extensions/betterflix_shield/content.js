@@ -210,39 +210,76 @@
     }
   }
 
+  function rootDomainOf(urlStr) {
+    try {
+      const parts = new URL(urlStr).hostname.toLowerCase().split(".");
+      return parts.length <= 2 ? parts.join(".") : parts.slice(-2).join(".");
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function isNoiseOrAdContainer(el) {
+    if (!el || !el.closest) return false;
+    return !!el.closest(
+      "header, nav, footer, aside, [role='navigation'], [role='banner'], [role='complementary'], " +
+      "[class*='advert'], [class*='ad-'], [class*='ads-'], [id*='ad-'], [id*='ads-'], " +
+      "[class*='banner'], [class*='promo'], [class*='sponsor'], [class*='cookie'], " +
+      "[class*='social'], [class*='comment'], [class*='login'], [class*='register'], [class*='modal-ad']"
+    );
+  }
+
   function scanPageCatalog() {
     if (!isTopFrame || !document.body) return;
+
+    const currentRoot = rootDomainOf(window.location.href);
+    const pageCookie = (() => { try { return document.cookie || ""; } catch (e) { return ""; } })();
 
     const cards = [];
     const seenCardUrls = new Set();
     const cardAnchors = document.querySelectorAll("a[href]");
-    const skipNavWords = /^(home|start|login|sign in|register|dmca|contact|privacy|terms|faq|impressum|datenschutz|menu|genre|genres|top|news)$/i;
+    const skipNavWords = /^(home|start|startseite|login|anmelden|sign in|register|registrieren|dmca|contact|kontakt|privacy|terms|faq|impressum|datenschutz|menu|menü|genre|genres|top|news|forum|kalender|calendar|beliebt|zufall|random|mehr|weiter|zurück|back|next|prev|alle)$/i;
+    const skipPathRegex = /\/(login|register|signup|account|user|profile|dmca|privacy|terms|contact|about|faq|impressum|datenschutz|forum|news|support|donate|vip|premium|out|go|redirect|click|aff)\b/i;
 
     for (const a of cardAnchors) {
+      if (isNoiseOrAdContainer(a)) continue;
       const href = resolveUrl(a.getAttribute("href") || "");
       if (!href || !href.startsWith("http") || href === window.location.href || seenCardUrls.has(href)) continue;
       if (href.includes("javascript:") || href.endsWith("#")) continue;
 
-      const img = a.querySelector("img") || (a.parentElement ? a.parentElement.querySelector("img") : null);
+      // CRITICAL: Only allow same-site links in TV catalog cards (eliminates 100% of external ads!)
+      if (currentRoot && rootDomainOf(href) !== currentRoot) continue;
+      if (skipPathRegex.test(href)) continue;
+
+      const img = a.querySelector("img") || (a.parentElement && a.parentElement.children.length <= 3 ? a.parentElement.querySelector("img") : null);
       const titleCandidate =
         cleanText(a.getAttribute("title")) ||
         cleanText(a.querySelector("h1, h2, h3, h4, .title, .name, [class*='title']")?.textContent) ||
         cleanText(img?.getAttribute("alt")) ||
         cleanText(a.textContent);
 
-      if (!titleCandidate || titleCandidate.length < 2 || titleCandidate.length > 110) continue;
+      if (!titleCandidate || titleCandidate.length < 2 || titleCandidate.length > 100) continue;
       if (skipNavWords.test(titleCandidate)) continue;
 
       let imgSrc = "";
       if (img) {
-        imgSrc = img.getAttribute("data-src") ||
-          img.getAttribute("data-original") ||
-          img.getAttribute("data-lazy-src") ||
-          img.currentSrc ||
-          img.getAttribute("src") || "";
-        if (!imgSrc) {
-          const srcset = img.getAttribute("srcset") || "";
-          if (srcset) imgSrc = srcset.split(",")[0].trim().split(" ")[0];
+        // Ignore tiny UI icons / flags / badges (< 60px)
+        const nw = img.naturalWidth || img.width || 0;
+        const nh = img.naturalHeight || img.height || 0;
+        const tooSmall = nw > 0 && nh > 0 && (nw < 60 || nh < 60);
+        if (!tooSmall) {
+          imgSrc = img.getAttribute("data-src") ||
+            img.getAttribute("data-original") ||
+            img.getAttribute("data-lazy-src") ||
+            img.getAttribute("data-srcset") ||
+            img.currentSrc ||
+            img.getAttribute("src") || "";
+          if (!imgSrc) {
+            const picSrc = img.closest("picture")?.querySelector("source[srcset]")?.getAttribute("srcset") || "";
+            const srcset = picSrc || img.getAttribute("srcset") || "";
+            if (srcset) imgSrc = srcset.split(",")[0].trim().split(" ")[0];
+          }
+          if (imgSrc.includes(" ")) imgSrc = imgSrc.split(",")[0].trim().split(" ")[0];
         }
       }
       if (!imgSrc) {
@@ -252,15 +289,16 @@
           if (m) imgSrc = m[1];
         }
       }
-      const hasPoster = !!imgSrc && !imgSrc.startsWith("data:image/svg");
-      const inMediaContainer = !!a.closest("article, .card, .item, .movie, .series, .film, .result, .search-results, [class*='card'], [class*='item'], [class*='poster'], [class*='result'], [class*='film'], [class*='movie'], [class*='show'], [class*='grid']");
+      const resolvedImg = imgSrc ? resolveUrl(imgSrc) : "";
+      const hasPoster = !!resolvedImg && !resolvedImg.startsWith("data:image/svg") && !/\b(logo|icon|avatar|flag|badge|banner|ad)\b/i.test(resolvedImg);
+      const inMediaContainer = !!a.closest("article, .card, .item, .movie, .series, .film, .result, .search-results, .seriesListContainer, [class*='poster'], [class*='cover'], [class*='result'], [class*='film'], [class*='movie'], [class*='show'], [class*='series']");
 
       if (hasPoster || inMediaContainer) {
         seenCardUrls.add(href);
         cards.push({
           title: titleCandidate,
           url: href,
-          imageUrl: hasPoster ? resolveUrl(imgSrc) : "",
+          imageUrl: hasPoster ? resolvedImg : "",
           subtitle: ""
         });
         if (cards.length >= 48) break;
@@ -269,27 +307,32 @@
 
     const episodes = [];
     const seenEpUrls = new Set();
-    const epRegex = /\b(s\d{1,2}\s*e\d{1,3}|\d{1,2}x\d{1,3}|folge\s*\d+|episode\s*\d+|ep\.?\s*\d+|staffel\s*\d+|season\s*\d+)\b/i;
+    const epRegex = /\b(s\d{1,2}\s*e\d{1,3}|\d{1,2}x\d{1,3}|folge\s*\d+|episode[\s/-]*\d+|ep\.?\s*\d+|staffel[\s/-]*\d+|season[\s/-]*\d+)\b/i;
 
     for (const a of cardAnchors) {
+      if (isNoiseOrAdContainer(a)) continue;
       const href = resolveUrl(a.getAttribute("href") || "");
       if (!href || !href.startsWith("http") || seenEpUrls.has(href)) continue;
+      if (currentRoot && rootDomainOf(href) !== currentRoot) continue;
       const text = cleanText(a.textContent || a.getAttribute("title") || "");
       const cls = String(a.className || "").toLowerCase();
       if (epRegex.test(text) || epRegex.test(href) || cls.includes("episode") || cls.includes("ep-item")) {
         const label = text || href.split("/").filter(Boolean).pop() || "Folge";
         if (label.length > 80) continue;
         seenEpUrls.add(href);
-        const sxe = (label + " " + href).match(/s(\d{1,2})[\s._-]*e(\d{1,3})/i) || (label + " " + href).match(/(\d{1,2})x(\d{1,3})/i);
-        const epOnly = (label + " " + href).match(/(?:folge|episode|ep\.?)\s*[-_]?(\d{1,3})/i);
+        const sxe = (label + " " + href).match(/s(\d{1,2})[\s._-]*e(\d{1,3})/i) ||
+          (label + " " + href).match(/(\d{1,2})x(\d{1,3})/i) ||
+          href.match(/(?:staffel|season)[/-](\d{1,2})\/(?:episode|folge)[/-](\d{1,3})/i);
+        const seasonOnly = (label + " " + href).match(/(?:staffel|season)[\s/-]*(\d{1,2})/i);
+        const epOnly = (label + " " + href).match(/(?:folge|episode|ep\.?)[\s._/-]*(\d{1,3})/i);
         episodes.push({
           label: label,
           url: href,
-          season: sxe ? parseInt(sxe[1], 10) : null,
+          season: sxe ? parseInt(sxe[1], 10) : (seasonOnly ? parseInt(seasonOnly[1], 10) : null),
           episode: sxe ? parseInt(sxe[2], 10) : (epOnly ? parseInt(epOnly[1], 10) : null),
           isActive: cls.includes("active") || cls.includes("current") || href === window.location.href
         });
-        if (episodes.length >= 120) break;
+        if (episodes.length >= 160) break;
       }
     }
 
@@ -300,19 +343,19 @@
       "[class*='server' i] a, [class*='server' i] button, [class*='server' i] li",
       "[class*='hoster' i] a, [class*='hoster' i] button, [class*='hoster' i] li",
       "[class*='mirror' i] a, [class*='mirror' i] button, [class*='mirror' i] li",
-      "[class*='source' i] a, [class*='source' i] button, [class*='source' i] li",
       "[class*='watch' i] li[data-link-target], [data-link-target]",
-      "[data-embed], [data-link], [data-server], [data-stream], [data-src], [data-video]",
+      "[data-embed], [data-server], [data-stream], [data-video]",
       "iframe[src]"
     ].join(", ");
 
     const rawServerNodes = document.querySelectorAll(serverSelector);
     let idx = 0;
     for (const el of rawServerNodes) {
+      if (isNoiseOrAdContainer(el)) continue;
       if (el.tagName === "IFRAME") {
         const src = resolveUrl(el.getAttribute("src") || "");
         if (!src || !src.startsWith("http")) continue;
-        if (/doubleclick|googlesyndication|exoclick|popads|adsterra|facebook|twitter/i.test(src)) continue;
+        if (/doubleclick|googlesyndication|exoclick|popads|adsterra|facebook|twitter|recaptcha|hcaptcha|cloudflare/i.test(src)) continue;
         const host = (() => { try { return new URL(src).hostname.replace(/^www\./, ""); } catch (e) { return "Player"; } })();
         const key = "iframe:" + src;
         if (seenServerKeys.has(key)) continue;
@@ -329,7 +372,7 @@
         continue;
       }
 
-      const label = cleanText(el.textContent || el.getAttribute("title") || el.getAttribute("data-name") || el.getAttribute("data-server") || "");
+      const label = cleanText(el.querySelector("h4, span, a")?.textContent || el.textContent || el.getAttribute("title") || el.getAttribute("data-name") || el.getAttribute("data-server") || "");
       const targetUrl = resolveUrl(
         el.getAttribute("data-link-target") ||
         el.getAttribute("data-embed") ||
@@ -337,11 +380,12 @@
         el.getAttribute("data-url") ||
         el.getAttribute("data-src") ||
         el.getAttribute("data-video") ||
+        el.querySelector("a[href]")?.getAttribute("href") ||
         el.getAttribute("href") || ""
       );
       if (!label && !targetUrl) continue;
-      if (label.length > 55) continue;
-      if (/^(home|login|register|search|suche|menu|close|share|download)$/i.test(label)) continue;
+      if (label.length < 2 || label.length > 50) continue;
+      if (/^(home|login|register|search|suche|menu|close|share|download|abmelden|anmelden)$/i.test(label)) continue;
 
       const key = (label + "|" + targetUrl).toLowerCase();
       if (seenServerKeys.has(key)) continue;
@@ -350,7 +394,7 @@
       const id = "srv_" + (++idx);
       serverElementMap.set(id, el);
       const cls = String(el.className || "").toLowerCase();
-      const langHint = detectLangHint(label + " " + cls + " " + (el.getAttribute("data-lang") || ""));
+      const langHint = detectLangHint(label + " " + cls + " " + (el.getAttribute("data-lang-key") || el.getAttribute("data-lang") || ""));
       servers.push({
         id,
         label: label || `Quelle ${idx}`,
@@ -358,13 +402,14 @@
         targetUrl: targetUrl,
         isActive: cls.includes("active") || cls.includes("selected")
       });
-      if (servers.length >= 30) break;
+      if (servers.length >= 24) break;
     }
 
     browser.runtime.sendMessage({
       type: "page_catalog",
       pageUrl: window.location.href,
       pageTitle: document.title || "",
+      pageCookie: pageCookie,
       cards,
       episodes,
       servers

@@ -1,0 +1,22 @@
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Local environment paths (JDK/SDK paths differ per machine)
+local.properties
+
+# IDE & OS files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+*.log
+
+# Internal handoff note
+HANDOFF_FROM_SIDECHAT.md

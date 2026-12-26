@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <!-- Background -->
+    <path
+        android:fillColor="#0E121D"
+        android:pathData="M0,0h320v180h-320z" />
+    <!-- Accent diagonal stripe -->
+    <path
+        android:fillColor="#1A233A"
+        android:pathData="M180,0L320,0L320,180L110,180Z" />
+    <!-- Play Triangle Badge -->
+    <path
+        android:fillColor="#E50914"
+        android:pathData="M48,54C48,46.27 54.27,40 62,40H116C123.73,40 130,46.27 130,54V126C130,133.73 123.73,140 116,140H62C54.27,140 48,133.73 48,126V54Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M78,66L110,90L78,114Z" />
+    <!-- Stylized bars for "BETTERFLIX" cinema emblem -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M150,68h118v12h-118z" />
+    <path
+        android:fillColor="#E50914"
+        android:pathData="M150,88h88v8h-88z" />
+    <path
+        android:fillColor="#94A3B8"
+        android:pathData="M150,104h104v6h-104z" />
+</vector>

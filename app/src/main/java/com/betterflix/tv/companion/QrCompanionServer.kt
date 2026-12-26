@@ -4,7 +4,9 @@ import android.content.Context
 import android.util.Log
 import com.betterflix.tv.data.BetterFlixRepository
 import com.betterflix.tv.data.RemoteCommand
+import com.betterflix.tv.data.StremioAddonClient
 import com.betterflix.tv.data.VideoQualityPreference
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -243,6 +245,29 @@ class QrCompanionServer(
                 writeResponse(output, 200, "application/json", """{"ok":true}""")
             }
 
+            method == "POST" && path == "/api/addons" -> {
+                val json = JSONObject(body)
+                val manifestUrl = json.optString("manifestUrl").trim()
+                if (manifestUrl.isEmpty()) {
+                    writeResponse(output, 400, "application/json", """{"ok":false,"error":"Manifest-URL fehlt"}""")
+                    return
+                }
+                val installed = runBlocking { StremioAddonClient.fetchAddonManifest(manifestUrl) }
+                if (installed == null) {
+                    writeResponse(output, 400, "application/json", """{"ok":false,"error":"Addon manifest.json nicht erreichbar"}""")
+                    return
+                }
+                repository.addOrUpdateAddon(installed)
+                writeResponse(output, 200, "application/json; charset=utf-8", buildStateJson())
+            }
+
+            method == "POST" && path == "/api/addons/delete" -> {
+                val json = JSONObject(body)
+                val id = json.optString("id")
+                if (id.isNotBlank()) repository.removeAddon(id)
+                writeResponse(output, 200, "application/json; charset=utf-8", buildStateJson())
+            }
+
             method == "POST" && path == "/api/settings" -> {
                 val json = JSONObject(body)
                 repository.updateSettings { current ->
@@ -425,6 +450,13 @@ class QrCompanionServer(
   </div>
 
   <div class="card">
+    <h2>🧩 Stremio / HTTP-Addon hinzufügen</h2>
+    <label>Addon Manifest-URL (z. B. https://.../manifest.json)</label>
+    <input id="addonUrl" placeholder="https://.../manifest.json" inputmode="url" />
+    <div class="row"><button class="primary" onclick="addAddon()">Addon installieren</button></div>
+  </div>
+
+  <div class="card">
     <h2>📺 Gespeicherte Quellen (Priorität)</h2>
     <div id="sourceList">Lade...</div>
   </div>
@@ -511,6 +543,20 @@ async function addSource(openNow) {
   document.getElementById('srcSub').value = '';
   showToast(openNow ? 'Auf Fire TV gestartet!' : 'Quelle hinzugefügt!');
   loadState();
+}
+async function addAddon() {
+  const manifestUrl = document.getElementById('addonUrl').value.trim();
+  if (!manifestUrl) { alert('Bitte eine manifest.json URL eingeben'); return; }
+  const r = await fetch('/api/addons', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ manifestUrl })
+  });
+  if (r.ok) {
+    document.getElementById('addonUrl').value = '';
+    showToast('Addon installiert!');
+  } else {
+    alert('Addon konnte nicht geladen werden (manifest.json prüfen)');
+  }
 }
 async function openSource(s) {
   await fetch('/api/open', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(s) });

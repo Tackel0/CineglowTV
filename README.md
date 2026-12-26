@@ -1,28 +1,26 @@
-# BetterFlix — Fire TV & Tablet Streaming Browser + 4K / Dolby Atmos Player
+# CineglowTV (BetterFlix) — Fire TV & Tablet Media Hub, Browser & 4K / Dolby Atmos Player
 
-**BetterFlix** ist eine native **Fire-TV- & Android-Tablet-App** auf Basis von **Mozilla GeckoView (Firefox-Engine)** und **AndroidX Media3 (ExoPlayer)**.
+**CineglowTV** kombiniert alle beliebten Funktionen eines modernen TV-/Tablet-Streaming-Hubs (wie CloudStream) mit einer extrem intuitiven **Fire-TV- & Android-Tablet-Bedienung**, **Mozilla GeckoView (inkl. echtem uBlock Origin)** und einem nativen **AndroidX Media3 4K / Dolby Atmos Player**.
 
-## Features
-- **„Weiter schauen“ & „Nächste Folge“:** Zuletzt geschaute Serien & Filme stehen immer ganz oben auf der Startseite mit Fortschrittsbalken, Restzeit, Resume an der exakten Position und **„Nächste Folge“**-Button. Im Player erscheint in den letzten 45 Sekunden (und am Folgenende) ein Netflix-artiger **10s-Countdown zur nächsten Folge** (automatisch erkannt über DOM-Links oder `EpisodeParser` für `S01E03`, `1x03`, `Staffel 1 Folge 3`, `episode-4` usw.).
-- **Fire TV & Tablet Support:**
-  - **Fire TV Stick:** D-Pad-gesteuerter virtueller Mauszeiger mit Auto-Scroll, flüssige Fokus-Zoom-Animationen auf allen Kacheln & Buttons, `MENÜ`/`PLAY`/`ZURÜCK`-Tasten sauber integriert.
-  - **Android Tablets:** Freie Drehung (Hoch- & Querformat), automatische Touch-Erkennung (blendet D-Pad-Cursor auf Touch-Geräten aus), antippbare Browser-Toolbar und Touch-Seekbar im Player.
-- **QR-Code Handy-Companion:** Lokaler Webserver (Port `8787`). QR-Code mit dem Handy scannen → Websites, direkte 4K-/Atmos-Streams oder externe Untertitel (`.srt`/`.vtt`) hinzufügen, priorisieren oder direkt starten.
-- **Mozilla GeckoView + Adblocker:** Eingebaute **BetterFlix Shield WebExtension** (Werbe-/Tracker-/Popup-Blocker + Stream- & Untertitel-Erkennung inkl. HTTP-Header) + **1-Klick uBlock Origin** in den Einstellungen.
-- **Nativer Media3 (ExoPlayer) Player:** 4K UHD / HDR10 / Dolby Vision, **Dolby Atmos (`E-AC-3 JOC`), AC3 & DTS HDMI-Passthrough**, Audio-/Untertitel-Präferenzen und Live-Spurwechsel.
+## Features (`v2.0.0`)
+- **Intuitives 5-Tab Cinema-Layout:** Linke TV-Navigationsleiste auf Fire TV & Querformat-Tablets, Bottom-Bar im Hochformat (`Start`, `Suchen`, `Bibliothek`, `Addons/QR`, `Optionen`) mit Hero-Banner & flüssigen Fokus-Zoom-Animationen.
+- **Weiter schauen & Nächste Folge:** Zuletzt geschaute Serien & Filme direkt im Hero-Banner und oben auf der Startseite mit Fortschrittsbalken, Restzeit, exaktem Resume und Netflix-artigem **10s-Countdown zur nächsten Folge** (DOM-Link-Erkennung + `EpisodeParser`).
+- **Bibliothek & Merkliste:** Filme, Serien & Websites merken und nach *Am Schauen*, *Merkliste*, *Gesehen* & *Verlauf* filtern.
+- **Stremio / HTTP-Addons (`manifest.json`) & Globale Suche:** Füge beliebige Stremio-kompatible Addons per TV oder Smartphone-QR hinzu, durchsuche Kataloge mit Detail-, Staffel- & Episodenseite, oder starte die werbefreie **TV-Suche & Quellen-Erkennung** direkt auf jeder gespeicherten Streaming-Website.
+- **Echtes uBlock Origin + BetterFlix Shield:** Auto-Installation von **uBlock Origin** beim Start (via `PromptDelegate`) + sicheres Popunder-/Overlay-Blocking, kompatibel mit Cross-Origin-Embed-Video-Playern (`PermissionDelegate`, `ACCEPT_NON_TRACKERS`, `suspendMediaWhenInactive(false)`).
+- **CloudStream-Grade Media3 Player (4K / Dolby Atmos):**
+  - 4K UHD / HDR10 / Dolby Vision & **Dolby Atmos (`E-AC-3 JOC`), AC3, DTS HDMI-Passthrough**
+  - CookieJar + Header-Interceptor + explizite MIME-Typen für extensionless HLS/DASH/CDN-Streams
+  - **Audio-Boost** (`LoudnessEnhancer` bis `+15 dB`), **Seitenverhältnis** (`Anpassen`/`Zoom`/`Strecken`), **Wiedergabegeschwindigkeit** (`0.5x`–`2.0x`), **Intro überspringen** (`+85s`), **Untertitel-Stile & -Größe**, **Quellen-Wechsler** & **Tablet-Sperre**.
+- **QR-Code Handy-Companion (Port `8787`):** Websites, Stremio-Addons, direkte 4K/Atmos-Streams & Untertitel (`.srt`/`.vtt`) bequem per Smartphone hinzufügen.
 
-## Installation (Fire TV Stick & Tablet)
-- **Fire TV Stick (via ADB):**
+## Installation
+- **Fire TV Stick (ADB Sideload):**
   ```powershell
   .\install-firetv.ps1 -FireTvIp 192.168.1.XX
   ```
-- **Android Tablet:** Einfach die passende APK direkt auf das Tablet kopieren und installieren:
-  - Moderne 64-Bit Tablets (Samsung Galaxy Tab, Xiaomi Pad, Pixel Tablet, Fire HD neuer): `app\build\outputs\apk\debug\app-arm64-v8a-debug.apk`
-  - Ältere 32-Bit Fire TV Sticks / Tablets: `app\build\outputs\apk\debug\app-armeabi-v7a-debug.apk`
-
-## Neu bauen
-```powershell
-$env:JAVA_HOME = "C:\Android\jdk-17"
-$env:ANDROID_HOME = "C:\Android"
-.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon
-```
+- **Windows PC Android TV Emulator (zum lokalen Testen):**
+  ```powershell
+  .\start-emulator.ps1
+  ```
+- **Android Tablet / Downloader App:** Lade einfach die passende APK aus den [GitHub Releases](https://github.com/Tackel0/CineglowTV/releases) herunter (`arm64-v8a` für moderne 64-Bit-Geräte, `armeabi-v7a` für ältere 32-Bit Fire TV Sticks, `x86_64` für PC-Emulatoren).

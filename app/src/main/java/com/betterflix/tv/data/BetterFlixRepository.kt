@@ -19,6 +19,12 @@ class BetterFlixRepository(context: Context) {
     private val _sources = MutableStateFlow<List<StreamingSource>>(loadSources())
     val sources: StateFlow<List<StreamingSource>> = _sources.asStateFlow()
 
+    private val _addons = MutableStateFlow<List<InstalledAddon>>(loadAddons())
+    val addons: StateFlow<List<InstalledAddon>> = _addons.asStateFlow()
+
+    private val _library = MutableStateFlow<List<LibraryItem>>(loadLibrary())
+    val library: StateFlow<List<LibraryItem>> = _library.asStateFlow()
+
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
@@ -34,6 +40,8 @@ class BetterFlixRepository(context: Context) {
     fun emitRemoteCommand(command: RemoteCommand) {
         _remoteCommands.tryEmit(command)
     }
+
+    // --- Streaming Website / Direct Stream Sources ---
 
     fun addSource(
         name: String,
@@ -95,6 +103,90 @@ class BetterFlixRepository(context: Context) {
         _sources.value = reindexed
     }
 
+    // --- CloudStream-style Library (Merkliste / Am Schauen / Gesehen) ---
+
+    fun toggleLibraryItem(
+        title: String,
+        url: String,
+        posterUrl: String = "",
+        type: String = "series",
+        status: LibraryStatus = LibraryStatus.PLAN_TO_WATCH,
+        isDirectStream: Boolean = false,
+        addonId: String = "",
+        mediaId: String = ""
+    ): Boolean {
+        val current = _library.value.toMutableList()
+        val existing = current.indexOfFirst {
+            (mediaId.isNotBlank() && it.mediaId == mediaId) ||
+                (url.isNotBlank() && it.url.equals(url, ignoreCase = true))
+        }
+        return if (existing >= 0) {
+            current.removeAt(existing)
+            persistLibrary(current)
+            _library.value = current
+            false
+        } else {
+            current.add(
+                0,
+                LibraryItem(
+                    title = title.ifBlank { extractHostLabel(url) },
+                    url = url,
+                    posterUrl = posterUrl,
+                    type = type,
+                    status = status,
+                    isDirectStream = isDirectStream,
+                    addonId = addonId,
+                    mediaId = mediaId
+                )
+            )
+            persistLibrary(current)
+            _library.value = current
+            true
+        }
+    }
+
+    fun updateLibraryStatus(id: String, status: LibraryStatus) {
+        val updated = _library.value.map { if (it.id == id) it.copy(status = status) else it }
+        persistLibrary(updated)
+        _library.value = updated
+    }
+
+    fun removeLibraryItem(id: String) {
+        val updated = _library.value.filterNot { it.id == id }
+        persistLibrary(updated)
+        _library.value = updated
+    }
+
+    fun isInLibrary(url: String, mediaId: String = ""): Boolean = _library.value.any {
+        (mediaId.isNotBlank() && it.mediaId == mediaId) ||
+            (url.isNotBlank() && it.url.equals(url, ignoreCase = true))
+    }
+
+    // --- Stremio-protocol HTTP Addons ---
+
+    fun addOrUpdateAddon(addon: InstalledAddon) {
+        val list = _addons.value.toMutableList()
+        list.removeAll { it.id == addon.id || it.manifestUrl.equals(addon.manifestUrl, ignoreCase = true) }
+        list.add(0, addon)
+        val reindexed = list.mapIndexed { idx, a -> a.copy(priority = idx) }
+        persistAddons(reindexed)
+        _addons.value = reindexed
+    }
+
+    fun toggleAddonEnabled(id: String) {
+        val updated = _addons.value.map { if (it.id == id) it.copy(enabled = !it.enabled) else it }
+        persistAddons(updated)
+        _addons.value = updated
+    }
+
+    fun removeAddon(id: String) {
+        val updated = _addons.value.filterNot { it.id == id && !it.isBuiltIn }
+        persistAddons(updated)
+        _addons.value = updated
+    }
+
+    // --- History & Continue Watching ---
+
     fun recordVisit(name: String, url: String, isDirectStream: Boolean = false) {
         val normalized = normalizeUrl(url)
         val cleanName = name.ifBlank { extractHostLabel(normalized) }
@@ -110,7 +202,7 @@ class BetterFlixRepository(context: Context) {
                 addedAt = System.currentTimeMillis()
             )
         )
-        val trimmed = current.take(12)
+        val trimmed = current.take(16)
         saveHistory(trimmed)
         _recentHistory.value = trimmed
     }
@@ -119,6 +211,7 @@ class BetterFlixRepository(context: Context) {
         title: String,
         streamUrl: String,
         sourcePageUrl: String,
+        mimeType: String = "",
         headers: Map<String, String>,
         subtitleUrls: List<String>,
         positionMs: Long,
@@ -153,6 +246,7 @@ class BetterFlixRepository(context: Context) {
             title = title.ifBlank { extractHostLabel(sourcePageUrl.ifBlank { streamUrl }) },
             streamUrl = streamUrl,
             sourcePageUrl = sourcePageUrl,
+            mimeType = mimeType,
             headers = headers,
             subtitleUrls = subtitleUrls,
             positionMs = positionMs.coerceAtLeast(0L),
@@ -183,7 +277,6 @@ class BetterFlixRepository(context: Context) {
     fun findResumePosition(streamUrl: String): Long {
         val found = _continueWatching.value.firstOrNull { it.streamUrl.equals(streamUrl, ignoreCase = true) }
             ?: return 0L
-        // If user finished >95%, start from beginning on replay
         return if (found.durationMs > 0L && found.progressFraction > 0.95f) 0L else found.positionMs
     }
 
@@ -192,6 +285,8 @@ class BetterFlixRepository(context: Context) {
         saveSettings(updated)
         _settings.value = updated
     }
+
+    // --- Persistence helpers ---
 
     private fun loadSources(): List<StreamingSource> {
         val json = prefs.getString(KEY_SOURCES, null)
@@ -205,6 +300,100 @@ class BetterFlixRepository(context: Context) {
 
     private fun saveSources(sources: List<StreamingSource>) {
         prefs.edit().putString(KEY_SOURCES, serializeSourceArray(sources)).apply()
+    }
+
+    private fun loadAddons(): List<InstalledAddon> {
+        val json = prefs.getString(KEY_ADDONS, null)
+        val parsed = if (json.isNullOrBlank()) mutableListOf() else parseAddons(json).toMutableList()
+        if (parsed.none { it.id == StremioAddonClient.BUILT_IN_ADDON_ID }) {
+            parsed.add(StremioAddonClient.builtInAddon())
+        }
+        return parsed.sortedBy { it.priority }
+    }
+
+    private fun persistAddons(list: List<InstalledAddon>) {
+        val arr = JSONArray()
+        for (a in list) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", a.id)
+                    put("name", a.name)
+                    put("manifestUrl", a.manifestUrl)
+                    put("baseUrl", a.baseUrl)
+                    put("description", a.description)
+                    put("enabled", a.enabled)
+                    put("priority", a.priority)
+                    put("isBuiltIn", a.isBuiltIn)
+                }
+            )
+        }
+        prefs.edit().putString(KEY_ADDONS, arr.toString()).apply()
+    }
+
+    private fun parseAddons(json: String): List<InstalledAddon> = try {
+        val arr = JSONArray(json)
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            InstalledAddon(
+                id = o.optString("id"),
+                name = o.optString("name", "Addon"),
+                manifestUrl = o.optString("manifestUrl"),
+                baseUrl = o.optString("baseUrl"),
+                description = o.optString("description", ""),
+                enabled = o.optBoolean("enabled", true),
+                priority = o.optInt("priority", i),
+                isBuiltIn = o.optBoolean("isBuiltIn", false)
+            )
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    private fun loadLibrary(): List<LibraryItem> {
+        val json = prefs.getString(KEY_LIBRARY, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(json)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                val st = LibraryStatus.entries.firstOrNull { it.name == o.optString("status") }
+                    ?: LibraryStatus.PLAN_TO_WATCH
+                LibraryItem(
+                    id = o.optString("id", i.toString()),
+                    title = o.optString("title", "Titel"),
+                    url = o.optString("url", ""),
+                    posterUrl = o.optString("posterUrl", ""),
+                    type = o.optString("type", "series"),
+                    status = st,
+                    isDirectStream = o.optBoolean("isDirectStream", false),
+                    addonId = o.optString("addonId", ""),
+                    mediaId = o.optString("mediaId", ""),
+                    addedAt = o.optLong("addedAt", System.currentTimeMillis())
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun persistLibrary(list: List<LibraryItem>) {
+        val arr = JSONArray()
+        for (item in list) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("title", item.title)
+                    put("url", item.url)
+                    put("posterUrl", item.posterUrl)
+                    put("type", item.type)
+                    put("status", item.status.name)
+                    put("isDirectStream", item.isDirectStream)
+                    put("addonId", item.addonId)
+                    put("mediaId", item.mediaId)
+                    put("addedAt", item.addedAt)
+                }
+            )
+        }
+        prefs.edit().putString(KEY_LIBRARY, arr.toString()).apply()
     }
 
     private fun loadHistory(): List<StreamingSource> {
@@ -248,6 +437,7 @@ class BetterFlixRepository(context: Context) {
                         title = obj.optString("title", "Video"),
                         streamUrl = obj.optString("streamUrl", ""),
                         sourcePageUrl = obj.optString("sourcePageUrl", ""),
+                        mimeType = obj.optString("mimeType", ""),
                         headers = headers,
                         subtitleUrls = subs,
                         positionMs = obj.optLong("positionMs", 0L),
@@ -281,6 +471,7 @@ class BetterFlixRepository(context: Context) {
                     put("title", item.title)
                     put("streamUrl", item.streamUrl)
                     put("sourcePageUrl", item.sourcePageUrl)
+                    put("mimeType", item.mimeType)
                     put("headers", hObj)
                     put("subtitleUrls", sArr)
                     put("positionMs", item.positionMs)
@@ -318,43 +509,47 @@ class BetterFlixRepository(context: Context) {
         return arr.toString()
     }
 
-    private fun parseSourceArray(json: String): List<StreamingSource> {
-        return try {
-            val arr = JSONArray(json)
-            val result = mutableListOf<StreamingSource>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                result.add(
-                    StreamingSource(
-                        id = obj.optString("id", i.toString()),
-                        name = obj.optString("name", "Quelle"),
-                        url = obj.optString("url", ""),
-                        category = obj.optString("category", "Streaming"),
-                        priority = obj.optInt("priority", i),
-                        preferredLanguage = obj.optString("preferredLanguage", ""),
-                        isDirectStream = obj.optBoolean("isDirectStream", false),
-                        subtitleUrl = obj.optString("subtitleUrl", "").takeIf { it.isNotBlank() },
-                        addedAt = obj.optLong("addedAt", System.currentTimeMillis())
-                    )
-                )
-            }
-            result.sortedBy { it.priority }
-        } catch (_: Exception) {
-            emptyList()
-        }
+    private fun parseSourceArray(json: String): List<StreamingSource> = try {
+        val arr = JSONArray(json)
+        (0 until arr.length()).map { i ->
+            val obj = arr.getJSONObject(i)
+            StreamingSource(
+                id = obj.optString("id", i.toString()),
+                name = obj.optString("name", "Quelle"),
+                url = obj.optString("url", ""),
+                category = obj.optString("category", "Streaming"),
+                priority = obj.optInt("priority", i),
+                preferredLanguage = obj.optString("preferredLanguage", ""),
+                isDirectStream = obj.optBoolean("isDirectStream", false),
+                subtitleUrl = obj.optString("subtitleUrl", "").takeIf { it.isNotBlank() },
+                addedAt = obj.optLong("addedAt", System.currentTimeMillis())
+            )
+        }.sortedBy { it.priority }
+    } catch (_: Exception) {
+        emptyList()
     }
 
     private fun loadSettings(): AppSettings {
-        val qualityName = prefs.getString(KEY_MAX_QUALITY, VideoQualityPreference.MAX_4K.name)
-        val quality = VideoQualityPreference.entries.firstOrNull { it.name == qualityName }
+        val quality = VideoQualityPreference.entries
+            .firstOrNull { it.name == prefs.getString(KEY_MAX_QUALITY, VideoQualityPreference.MAX_4K.name) }
             ?: VideoQualityPreference.MAX_4K
+        val resize = PlayerResizeMode.entries
+            .firstOrNull { it.name == prefs.getString(KEY_RESIZE_MODE, PlayerResizeMode.FIT.name) }
+            ?: PlayerResizeMode.FIT
+        val subTheme = SubtitleTheme.entries
+            .firstOrNull { it.name == prefs.getString(KEY_SUB_THEME, SubtitleTheme.CLASSIC_WHITE.name) }
+            ?: SubtitleTheme.CLASSIC_WHITE
         return AppSettings(
             preferredAudioLang = prefs.getString(KEY_AUDIO_LANG, "de") ?: "de",
             secondaryAudioLang = prefs.getString(KEY_AUDIO_LANG_2, "en") ?: "en",
             preferredSubtitleLang = prefs.getString(KEY_SUB_LANG, "de") ?: "de",
             forcedSubtitlesOnly = prefs.getBoolean(KEY_FORCED_SUBS, false),
             subtitleScale = prefs.getFloat(KEY_SUB_SCALE, 1.15f),
+            subtitleTheme = subTheme,
             maxQuality = quality,
+            resizeMode = resize,
+            audioBoostDb = prefs.getInt(KEY_AUDIO_BOOST, 0),
+            skipIntroSeconds = prefs.getInt(KEY_SKIP_INTRO, 85),
             dolbyAtmosPassthrough = prefs.getBoolean(KEY_ATMOS_PASSTHROUGH, true),
             adblockEnabled = prefs.getBoolean(KEY_ADBLOCK, true),
             blockPopups = prefs.getBoolean(KEY_BLOCK_POPUPS, true),
@@ -372,7 +567,11 @@ class BetterFlixRepository(context: Context) {
             .putString(KEY_SUB_LANG, s.preferredSubtitleLang)
             .putBoolean(KEY_FORCED_SUBS, s.forcedSubtitlesOnly)
             .putFloat(KEY_SUB_SCALE, s.subtitleScale)
+            .putString(KEY_SUB_THEME, s.subtitleTheme.name)
             .putString(KEY_MAX_QUALITY, s.maxQuality.name)
+            .putString(KEY_RESIZE_MODE, s.resizeMode.name)
+            .putInt(KEY_AUDIO_BOOST, s.audioBoostDb)
+            .putInt(KEY_SKIP_INTRO, s.skipIntroSeconds)
             .putBoolean(KEY_ATMOS_PASSTHROUGH, s.dolbyAtmosPassthrough)
             .putBoolean(KEY_ADBLOCK, s.adblockEnabled)
             .putBoolean(KEY_BLOCK_POPUPS, s.blockPopups)
@@ -386,6 +585,8 @@ class BetterFlixRepository(context: Context) {
     companion object {
         private const val PREFS_NAME = "betterflix_prefs"
         private const val KEY_SOURCES = "sources_json"
+        private const val KEY_ADDONS = "addons_json"
+        private const val KEY_LIBRARY = "library_json"
         private const val KEY_HISTORY = "history_json"
         private const val KEY_WATCH_PROGRESS = "watch_progress_json"
         private const val KEY_AUDIO_LANG = "pref_audio_lang"
@@ -393,7 +594,11 @@ class BetterFlixRepository(context: Context) {
         private const val KEY_SUB_LANG = "pref_sub_lang"
         private const val KEY_FORCED_SUBS = "pref_forced_subs"
         private const val KEY_SUB_SCALE = "pref_sub_scale"
+        private const val KEY_SUB_THEME = "pref_sub_theme"
         private const val KEY_MAX_QUALITY = "pref_max_quality"
+        private const val KEY_RESIZE_MODE = "pref_resize_mode"
+        private const val KEY_AUDIO_BOOST = "pref_audio_boost"
+        private const val KEY_SKIP_INTRO = "pref_skip_intro"
         private const val KEY_ATMOS_PASSTHROUGH = "pref_atmos_passthrough"
         private const val KEY_ADBLOCK = "pref_adblock"
         private const val KEY_BLOCK_POPUPS = "pref_block_popups"
@@ -406,7 +611,8 @@ class BetterFlixRepository(context: Context) {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return "https://www.google.com"
             return if (trimmed.startsWith("http://", ignoreCase = true) ||
-                trimmed.startsWith("https://", ignoreCase = true)
+                trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("stremio://", ignoreCase = true)
             ) {
                 trimmed
             } else {

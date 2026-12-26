@@ -14,7 +14,7 @@
     }).catch(() => {});
   } catch (e) {}
 
-  // 1. AGGRESSIVE POPUP & CLICK-HIJACK BLOCKER
+  // 1. SAFE POPUP BLOCKER (blocks popunder tabs without breaking video player controls!)
   try {
     const origOpen = window.open;
     window.open = function (url) {
@@ -26,7 +26,7 @@
     };
   } catch (e) {}
 
-  // Block synthetic <a target="_blank"> clicks pointing to off-origin ad domains
+  // Block off-domain invisible blank-tab popunder links ONLY (never block video controls!)
   document.addEventListener("click", (ev) => {
     if (!blockPopups) return;
     const anchor = ev.target && ev.target.closest ? ev.target.closest("a[target='_blank']") : null;
@@ -37,9 +37,8 @@
         const destRoot = destHost.split(".").slice(-2).join(".");
         const curRoot = curHost.split(".").slice(-2).join(".");
         if (destRoot !== curRoot && !anchor.hasAttribute("data-betterflix-allow")) {
-          // If it's a transparent overlay or ad-looking off-domain blank tab, block it
           const st = window.getComputedStyle(anchor);
-          if (parseFloat(st.opacity) < 0.2 || st.position === "fixed" || parseInt(st.zIndex, 10) > 1000) {
+          if (parseFloat(st.opacity) < 0.15 || (st.position === "fixed" && parseInt(st.zIndex, 10) > 9999)) {
             ev.preventDefault();
             ev.stopImmediatePropagation();
             browser.runtime.sendMessage({ type: "popup_blocked", url: anchor.href }).catch(() => {});
@@ -49,7 +48,16 @@
     }
   }, true);
 
-  // 2. COSMETIC AD & OVERLAY KILLER (CSS + real-time MutationObserver)
+  // 2. COSMETIC AD BLOCKER (safe for embedded video players — NEVER deletes player overlays!)
+  function isInsideVideoPlayer(el) {
+    if (!el) return false;
+    if (el.tagName === "VIDEO") return true;
+    if (el.querySelector && el.querySelector("video, iframe")) return true;
+    const cls = String(el.className || "").toLowerCase();
+    const id = String(el.id || "").toLowerCase();
+    return /(jw-|vjs-|video-js|plyr|clappr|dplayer|artplayer|fluid_|player|video|controls|play-btn)/i.test(cls + " " + id);
+  }
+
   function injectCosmeticCss() {
     if (!adblockEnabled) return;
     if (document.getElementById("betterflix-adblock-css")) return;
@@ -62,15 +70,11 @@
       iframe[src*="adcash"], iframe[src*="propeller"], iframe[src*="hilltop"],
       iframe[src*="tsyndicate"], iframe[src*="magsrv"], iframe[src*="mgid"],
       iframe[src*="taboola"], iframe[src*="outbrain"], iframe[src*="bidgear"],
-      div[id*="google_ads"], div[id*="ad-banner"], div[id*="ad_banner"],
-      div[class*="ad-banner"], div[class*="ad_banner"], div[class*="ad-overlay"],
-      div[class*="popunder"], div[class*="ad-wrapper"], div[class*="ads-container"],
-      div[class*="sticky-ad"], div[class*="floating-ad"],
-      .adsbox, .ad-container, .banner-ad, .exo-ad, .mgbox, .ad-slot {
+      div[id*="google_ads"], div[id*="ad-banner"], div[class*="ad-banner"],
+      div[class*="popunder"], div[class*="sticky-ad"], div[class*="floating-ad"],
+      .adsbox, .banner-ad, .exo-ad, .mgbox {
         display: none !important;
         visibility: hidden !important;
-        width: 0 !important;
-        height: 0 !important;
         pointer-events: none !important;
       }
     `;
@@ -79,33 +83,43 @@
 
   function removeClickHijackOverlays() {
     if (!adblockEnabled || !document.body) return;
-    const els = document.querySelectorAll("div, a, section, aside");
+    // CRITICAL: Never strip overlays inside a frame that IS an embedded video player!
+    if (!isTopFrame && document.querySelector("video, .jwplayer, .video-js, .plyr, #player, [id*='player']")) {
+      // Inside a video player iframe, ONLY remove blatant off-domain transparent <a target="_blank"> click traps
+      const traps = document.querySelectorAll("a[target='_blank']");
+      for (const a of traps) {
+        if (!a.href || isInsideVideoPlayer(a)) continue;
+        const st = window.getComputedStyle(a);
+        if (st.position === "fixed" && parseInt(st.zIndex, 10) >= 99999 && parseFloat(st.opacity) <= 0.05) {
+          a.remove();
+        }
+      }
+      return;
+    }
+
+    const els = document.querySelectorAll("a[target='_blank'], div");
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 720;
     for (const el of els) {
-      if (el.hasAttribute("data-betterflix-safe")) continue;
+      if (isInsideVideoPlayer(el)) continue;
       const st = window.getComputedStyle(el);
-      const pos = st.position;
-      if (pos !== "fixed" && pos !== "absolute") continue;
+      if (st.position !== "fixed") continue;
       const z = parseInt(st.zIndex, 10) || 0;
       const opacity = parseFloat(st.opacity);
-      const bg = st.backgroundColor || "";
-      const isTransparent = opacity <= 0.08 || bg === "rgba(0, 0, 0, 0)" || bg === "transparent";
-      const huge = el.offsetWidth >= vw * 0.55 && el.offsetHeight >= vh * 0.55;
-      if (z >= 999 && huge && isTransparent && !el.querySelector("video, input, form")) {
+      const huge = el.offsetWidth >= vw * 0.7 && el.offsetHeight >= vh * 0.7;
+      if (z >= 99999 && huge && opacity <= 0.05 && !el.querySelector("input, form, button")) {
         el.remove();
         try { browser.runtime.sendMessage({ type: "popup_blocked" }); } catch (e) {}
       }
     }
   }
 
-  // 3. GENERIC SITE SEARCH AUTOMATION (works on any streaming/video website)
+  // 3. GENERIC SITE SEARCH AUTOMATION
   function performGenericSiteSearch(query) {
     if (!isTopFrame) return;
     const q = (query || "").trim();
     if (!q) return;
 
-    // Step A: Find the most likely search input box on the page
     const inputSelectors = [
       "input[type='search']",
       "form[role='search'] input",
@@ -137,7 +151,6 @@
       if (searchInput) break;
     }
 
-    // If search box is hidden behind a search icon toggle button, click the toggle first
     if (!searchInput) {
       const toggle = document.querySelector("button[class*='search' i], a[class*='search' i], [aria-label*='search' i], [aria-label*='suche' i]");
       if (toggle) {
@@ -153,36 +166,28 @@
       try {
         searchInput.focus();
         const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
-        if (nativeSetter) {
-          nativeSetter.call(searchInput, q);
-        } else {
-          searchInput.value = q;
-        }
+        if (nativeSetter) nativeSetter.call(searchInput, q);
+        else searchInput.value = q;
+
         searchInput.dispatchEvent(new Event("input", { bubbles: true }));
         searchInput.dispatchEvent(new Event("change", { bubbles: true }));
 
         const form = searchInput.closest("form");
         if (form) {
           const submitBtn = form.querySelector("button[type='submit'], input[type='submit'], button");
-          if (submitBtn) {
-            submitBtn.click();
-          } else {
-            form.submit();
-          }
+          if (submitBtn) submitBtn.click();
+          else form.submit();
         } else {
-          // Trigger Enter key for SPA/React/Vue instant search inputs
           searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
           searchInput.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
         }
         browser.runtime.sendMessage({ type: "search_status", status: "submitted", query: q }).catch(() => {});
-        // Re-scan results after SPA live search renders
         setTimeout(scanPageCatalog, 1200);
         setTimeout(scanPageCatalog, 2600);
         return;
       } catch (e) {}
     }
 
-    // Step B: Fallback to standard ?s= / ?q= URL search on the current origin
     try {
       const origin = window.location.origin;
       window.location.href = `${origin}/?s=${encodeURIComponent(q)}`;
@@ -190,7 +195,7 @@
     } catch (e) {}
   }
 
-  // 4. GENERIC PAGE ANALYZER: Extracts Cards (Search Results), Episodes, and Stream Server Buttons
+  // 4. GENERIC PAGE ANALYZER: Extracts Cards, Episodes, and Stream Server Buttons
   const serverElementMap = new Map();
 
   function cleanText(s) {
@@ -208,7 +213,6 @@
   function scanPageCatalog() {
     if (!isTopFrame || !document.body) return;
 
-    // A) Extract Media / Search Result Cards (links with posters or titles inside cards/articles)
     const cards = [];
     const seenCardUrls = new Set();
     const cardAnchors = document.querySelectorAll("a[href]");
@@ -229,7 +233,25 @@
       if (!titleCandidate || titleCandidate.length < 2 || titleCandidate.length > 110) continue;
       if (skipNavWords.test(titleCandidate)) continue;
 
-      const imgSrc = img ? (img.currentSrc || img.getAttribute("data-src") || img.getAttribute("data-original") || img.getAttribute("src") || "") : "";
+      let imgSrc = "";
+      if (img) {
+        imgSrc = img.getAttribute("data-src") ||
+          img.getAttribute("data-original") ||
+          img.getAttribute("data-lazy-src") ||
+          img.currentSrc ||
+          img.getAttribute("src") || "";
+        if (!imgSrc) {
+          const srcset = img.getAttribute("srcset") || "";
+          if (srcset) imgSrc = srcset.split(",")[0].trim().split(" ")[0];
+        }
+      }
+      if (!imgSrc) {
+        const bgEl = a.querySelector("[style*='background-image']") || (a.style && a.style.backgroundImage ? a : null);
+        if (bgEl) {
+          const m = String(bgEl.style.backgroundImage || "").match(/url\(["']?([^"')]+)["']?\)/i);
+          if (m) imgSrc = m[1];
+        }
+      }
       const hasPoster = !!imgSrc && !imgSrc.startsWith("data:image/svg");
       const inMediaContainer = !!a.closest("article, .card, .item, .movie, .series, .film, .result, .search-results, [class*='card'], [class*='item'], [class*='poster'], [class*='result'], [class*='film'], [class*='movie'], [class*='show'], [class*='grid']");
 
@@ -245,7 +267,6 @@
       }
     }
 
-    // B) Extract Episode & Season Links (e.g. S01E01, Folge 1, Episode 2, Staffel 1)
     const episodes = [];
     const seenEpUrls = new Set();
     const epRegex = /\b(s\d{1,2}\s*e\d{1,3}|\d{1,2}x\d{1,3}|folge\s*\d+|episode\s*\d+|ep\.?\s*\d+|staffel\s*\d+|season\s*\d+)\b/i;
@@ -272,7 +293,6 @@
       }
     }
 
-    // C) Extract Streaming Sources / Player Server / Mirror Buttons on the current page
     const servers = [];
     serverElementMap.clear();
     const seenServerKeys = new Set();
@@ -281,7 +301,7 @@
       "[class*='hoster' i] a, [class*='hoster' i] button, [class*='hoster' i] li",
       "[class*='mirror' i] a, [class*='mirror' i] button, [class*='mirror' i] li",
       "[class*='source' i] a, [class*='source' i] button, [class*='source' i] li",
-      "[class*='player' i] button, [class*='player' i] li[data-link], [class*='player' i] a[data-url]",
+      "[class*='watch' i] li[data-link-target], [data-link-target]",
       "[data-embed], [data-link], [data-server], [data-stream], [data-src], [data-video]",
       "iframe[src]"
     ].join(", ");
@@ -292,7 +312,6 @@
       if (el.tagName === "IFRAME") {
         const src = resolveUrl(el.getAttribute("src") || "");
         if (!src || !src.startsWith("http")) continue;
-        // Skip ad iframes
         if (/doubleclick|googlesyndication|exoclick|popads|adsterra|facebook|twitter/i.test(src)) continue;
         const host = (() => { try { return new URL(src).hostname.replace(/^www\./, ""); } catch (e) { return "Player"; } })();
         const key = "iframe:" + src;
@@ -312,6 +331,7 @@
 
       const label = cleanText(el.textContent || el.getAttribute("title") || el.getAttribute("data-name") || el.getAttribute("data-server") || "");
       const targetUrl = resolveUrl(
+        el.getAttribute("data-link-target") ||
         el.getAttribute("data-embed") ||
         el.getAttribute("data-link") ||
         el.getAttribute("data-url") ||
@@ -367,7 +387,6 @@
     try {
       el.setAttribute("data-betterflix-allow", "1");
       if (el.tagName === "IFRAME") {
-        // Already loaded iframe; trigger rescan
         scanMediaElements();
       } else {
         el.click();
@@ -376,7 +395,6 @@
     } catch (e) {}
   }
 
-  // Sequentially triggers each discovered server option (up to 6) so webRequest sniffs all stream URLs!
   function scanAllServers() {
     if (!isTopFrame) return;
     const entries = Array.from(serverElementMap.entries())
@@ -389,11 +407,30 @@
           el.click();
           scanMediaElements();
         } catch (e) {}
-      }, idx * 1400);
+      }, idx * 1600);
     });
   }
 
-  // 5. MEDIA, SUBTITLE & NEXT-EPISODE DOM SCANNER
+  // Trigger Play inside embedded HTML5 players (runs in ALL frames!)
+  function triggerEmbeddedPlayerPlay() {
+    const videos = document.querySelectorAll("video");
+    for (const v of videos) {
+      try {
+        v.muted = false;
+        const p = v.play();
+        if (p && p.catch) p.catch(() => {});
+      } catch (e) {}
+    }
+    const playBtns = document.querySelectorAll(
+      ".vjs-big-play-button, .jw-icon-display, .plyr__control--overlaid, button[aria-label*='Play' i], [class*='big-play']"
+    );
+    for (const b of playBtns) {
+      try { b.click(); } catch (e) {}
+    }
+    setTimeout(scanMediaElements, 1000);
+  }
+
+  // 5. MEDIA, SUBTITLE & NEXT-EPISODE DOM SCANNER (runs in ALL frames including player iframes!)
   const reported = new Set();
 
   function scanNextEpisodeLinks() {
@@ -433,18 +470,33 @@
     scanNextEpisodeLinks();
     removeClickHijackOverlays();
 
+    const frameUrl = window.location.href;
+    const frameCookie = (() => { try { return document.cookie || ""; } catch (e) { return ""; } })();
+
     const videos = document.querySelectorAll("video");
     for (const v of videos) {
       const src = v.currentSrc || v.src;
       if (src && src.startsWith("http") && !reported.has(src)) {
         reported.add(src);
-        browser.runtime.sendMessage({ type: "dom_video", url: src, mimeType: "" }).catch(() => {});
+        browser.runtime.sendMessage({
+          type: "dom_video",
+          url: src,
+          mimeType: "",
+          referer: frameUrl,
+          cookie: frameCookie
+        }).catch(() => {});
       }
       const sources = v.querySelectorAll("source");
       for (const s of sources) {
         if (s.src && s.src.startsWith("http") && !reported.has(s.src)) {
           reported.add(s.src);
-          browser.runtime.sendMessage({ type: "dom_video", url: s.src, mimeType: s.type || "" }).catch(() => {});
+          browser.runtime.sendMessage({
+            type: "dom_video",
+            url: s.src,
+            mimeType: s.type || "",
+            referer: frameUrl,
+            cookie: frameCookie
+          }).catch(() => {});
         }
       }
       const tracks = v.querySelectorAll("track");
@@ -462,7 +514,6 @@
     }
   }
 
-  // Listen for commands forwarded from Kotlin via background.js
   browser.runtime.onMessage.addListener((msg) => {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "perform_site_search") {
@@ -471,6 +522,8 @@
       clickServerById(msg.serverId);
     } else if (msg.type === "scan_all_servers") {
       scanAllServers();
+    } else if (msg.type === "trigger_player_play") {
+      triggerEmbeddedPlayerPlay();
     } else if (msg.type === "rescan_page") {
       scanPageCatalog();
       scanMediaElements();
@@ -484,7 +537,6 @@
     scanPageCatalog();
     setTimeout(scanPageCatalog, 1500);
 
-    // Real-time MutationObserver to wipe newly injected popunder overlays immediately
     if (document.body) {
       const mo = new MutationObserver(() => {
         removeClickHijackOverlays();
@@ -496,5 +548,5 @@
   setInterval(() => {
     scanMediaElements();
     if (isTopFrame) scanPageCatalog();
-  }, 3000);
+  }, 2500);
 })();

@@ -1,9 +1,13 @@
 package com.betterflix.tv
 
+import androidx.media3.common.MimeTypes
 import com.betterflix.tv.browser.GeckoRuntimeManager
+import com.betterflix.tv.data.AddonStreamOption
 import com.betterflix.tv.data.BetterFlixRepository
 import com.betterflix.tv.data.DetectedStream
 import com.betterflix.tv.data.EpisodeParser
+import com.betterflix.tv.data.StremioAddonClient
+import com.betterflix.tv.player.PlayerActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -58,5 +62,28 @@ class BetterFlixCoreTest {
             "https://site.test/series/episode-10",
             EpisodeParser.predictNextUrl("https://site.test/series/episode-9")
         )
+    }
+
+    @Test
+    fun explicitMimeResolver_handlesExtensionlessHlsAndDash() {
+        assertEquals(
+            MimeTypes.APPLICATION_M3U8,
+            PlayerActivity.resolveExplicitMimeType("https://cdn.test/hls/token123", "application/vnd.apple.mpegurl")
+        )
+        assertEquals(
+            MimeTypes.APPLICATION_M3U8,
+            PlayerActivity.resolveExplicitMimeType("https://cdn.test/v/master.txt", "")
+        )
+        assertEquals(
+            MimeTypes.APPLICATION_MPD,
+            PlayerActivity.resolveExplicitMimeType("https://cdn.test/stream/abc", "application/dash+xml")
+        )
+    }
+
+    @Test
+    fun addonStreamRanker_prefers4kAtmosAndPreferredLanguage() {
+        val de4kAtmos = AddonStreamOption(title = "Deutsch 4K HDR Dolby Atmos", url = "https://cdn.test/1.mkv")
+        val en720 = AddonStreamOption(title = "English 720p Stereo", url = "https://cdn.test/2.mp4")
+        assertTrue(StremioAddonClient.rankStream(de4kAtmos, "de") > StremioAddonClient.rankStream(en720, "de"))
     }
 }

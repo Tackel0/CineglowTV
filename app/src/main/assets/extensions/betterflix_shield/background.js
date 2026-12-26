@@ -8,7 +8,8 @@ let blockedCount = 0;
 let mainPageHost = "";
 let nativePort = null;
 
-// Comprehensive Ad, Tracker, VAST/VPAID, Popunder, Redirect & Crypto-Miner Domain Blocklist
+// Focused high-confidence Ad, Popunder, VAST/VPAID & Redirect networks
+// Carefully avoids false positives on video player CDNs and iframe embeds!
 const BLOCKED_DOMAINS = [
   "doubleclick.net", "googlesyndication.com", "googleadservices.com",
   "google-analytics.com", "googletagmanager.com", "adservice.google.com",
@@ -27,52 +28,38 @@ const BLOCKED_DOMAINS = [
   "tsyndicate.com", "tsyndicate.net", "mgid.com", "revcontent.com",
   "zedo.com", "undertone.com", "yieldmo.com", "smartadserver.com",
   "spotxchange.com", "spotx.tv", "springserve.com", "vidazoo.com",
-  "connatix.com", "aniview.com", "cedexis.com", "hotjar.com",
-  "fullstory.com", "clarity.ms", "facebook.net", "connect.facebook.net",
-  "ads-twitter.com", "histats.com", "amung.us", "statcounter.com",
+  "connatix.com", "aniview.com", "hotjar.com", "fullstory.com",
+  "clarity.ms", "histats.com", "amung.us", "statcounter.com",
   "mc.yandex.ru", "doubleverify.com", "adsafeprotected.com", "adform.net",
   "adroll.com", "bidswitch.net", "bluekai.com", "demdex.net",
-  "everesttech.net", "krxd.net", "liadm.com", "mathtag.com", "media.net",
-  "narrative.io", "omtrdc.net", "pippio.com", "rfihub.com", "rlcdn.com",
-  "sharethrough.com", "simpli.fi", "tapad.com", "teads.tv", "triplelift.com",
-  "turn.com", "w55c.net", "mcclick.net", "bidgear.com", "galaksion.com",
-  "richads.com", "evadav.com", "kadam.net", "rollerads.com", "adspyglass.com",
-  "mndsrv.com", "magsrv.com", "a-ads.com", "coinzilla.com", "adskeeper.com",
-  "adskeeper.co.uk", "popunderjs.com", "poperblocker.com", "popmyads.com",
-  "betteradsystem.com", "plugrush.com", "ero-advertising.com", "adxpansion.com",
-  "trafficstars.com", "adnium.com", "adtng.com", "crakrevenue.com",
-  "chaturbate.com", "stripchat.com", "bongacams.com", "livejasmin.com",
-  "1xbet.com", "bet365.com", "stake.com", "bc.game", "melbet.com",
-  "pushwhy.com", "pushnest.com", "pushub.net", "pushwelcome.com",
-  "dolohen.com", "deloplen.com", "whos.amung.us", "yandex.ru",
-  "adtrue.com", "adkernel.com", "adsymptotic.com", "bidr.io",
-  "contextweb.com", "eyeota.net", "gumgum.com", "indexww.com",
-  "lijit.com", "lkqd.net", "loopme.me", "nexage.com", "onetag-sys.com",
-  "outbrainimg.com", "presage.io", "pub.network", "rhythmone.com",
-  "richaudience.com", "rtbhouse.com", "seedtag.com", "sonobi.com",
-  "sovrn.com", "stickyadstv.com", "tremorhub.com", "unruly.co",
-  "vidoomy.com", "yieldlab.net", "zemanta.com", "dtscout.com",
-  "disable-devtool", "devtools-detector", "fuckadblock", "blockadblock",
-  "admiral.com", "getadmiral.com", "inpagepush.com", "in-page-push",
-  "propu.sh", "wpushsdk.com", "o333o.com", "cdn4ads.com", "adsupply.com",
-  "exdynsrv.com", "syndication.realsrv.com", "a.magsrv.com", "s.magsrv.com",
-  "go.onclasrv.com", "go.oclasrv.com", "go.nordvpn.net", "trk.",
-  "tracking.", "clicks.", "pop.", "pops.", "ads.", "ad.", "adserver.",
-  "banner.", "banners.", "promo.", "affiliate."
+  "krxd.net", "mathtag.com", "media.net", "omtrdc.net",
+  "sharethrough.com", "teads.tv", "triplelift.com", "mcclick.net",
+  "bidgear.com", "galaksion.com", "richads.com", "evadav.com",
+  "kadam.net", "rollerads.com", "adspyglass.com", "mndsrv.com",
+  "magsrv.com", "a-ads.com", "coinzilla.com", "adskeeper.com",
+  "adskeeper.co.uk", "popunderjs.com", "popmyads.com", "betteradsystem.com",
+  "plugrush.com", "ero-advertising.com", "adxpansion.com", "trafficstars.com",
+  "adnium.com", "adtng.com", "crakrevenue.com", "chaturbate.com",
+  "stripchat.com", "bongacams.com", "livejasmin.com", "1xbet.com",
+  "bet365.com", "melbet.com", "pushwhy.com", "pushnest.com",
+  "pushub.net", "pushwelcome.com", "dolohen.com", "deloplen.com",
+  "whos.amung.us", "inpagepush.com", "propu.sh", "wpushsdk.com",
+  "o333o.com", "cdn4ads.com", "adsupply.com", "exdynsrv.com",
+  "syndication.realsrv.com", "a.magsrv.com", "s.magsrv.com",
+  "go.onclasrv.com", "go.oclasrv.com", "dtscout.com", "rtbhouse.com"
 ];
 
 const BLOCKED_URL_PATTERNS = [
-  /\/(ads|adserver|adsystem|adservice|advert|adverts|banner|banners|popunder|popups?|vast|vmap|vpaid|preroll|midroll|sponsor|clicktrack|outclick)\b/i,
-  /[?&](ad_type|ad_tag|vast|vpaid|preroll|midroll|popunder|clickid|zoneid|affiliate_id|subid)=/i,
-  /\b(popads|propeller|adsterra|exoclick|clickadu|monetag|adcash|admaven|hilltopads|galaksion|trafficjunky|juicyads|mgid|taboola|outbrain|doubleclick|googlesyndication)\b/i,
-  /\/(pu|pop|inpage|push)\.min\.js/i,
-  /\/(vast|vpaid|ima3|gpt|adsbygoogle)\.js/i
+  /\/(adserver|adsystem|adservice|popunder|vast\.xml|vmap\.xml|vpaid|preroll|midroll)\b/i,
+  /[?&](ad_tag|vast_url|vpaid|popunder)=/i,
+  /\b(popads|propellerads|adsterra|exoclick|clickadu|monetag|adcash|admaven|hilltopads|galaksion|trafficjunky|juicyads|mgid|taboola|outbrain|doubleclick|googlesyndication)\b/i,
+  /\/(ima3|gpt|adsbygoogle|popunder)\.js/i
 ];
 
-// Never block known video/CDN/player patterns even if a heuristic matches
+// Always allow video, subtitle, and well-known player engine assets
 const MEDIA_ALLOW_PATTERNS = [
   /\.(m3u8|mpd|mp4|mkv|webm|vtt|srt|ass|ts|m4s|m4v|m4a|aac|opus)(\?|$)/i,
-  /(hls|dash|jwplayer|videojs|plyr|clappr|artplayer|shaka|subtitle|caption)/i
+  /(hls\.min|hls\.js|dash\.all|jwplayer|video\.min|videojs|plyr|clappr|artplayer|shaka|dplayer|fluidplayer|subtitle|caption|pass_md5|master\.txt)/i
 ];
 
 const pendingHeaders = new Map();
@@ -84,12 +71,6 @@ function extractHost(url) {
   } catch (e) {
     return "";
   }
-}
-
-function getRootDomain(host) {
-  const parts = host.split(".");
-  if (parts.length <= 2) return host;
-  return parts.slice(-2).join(".");
 }
 
 function isMediaSafeUrl(url) {
@@ -111,9 +92,7 @@ function isAdRequest(url, resourceType) {
   const host = extractHost(url);
   for (let i = 0; i < BLOCKED_DOMAINS.length; i++) {
     const d = BLOCKED_DOMAINS[i];
-    if (d.endsWith(".")) {
-      if (host.startsWith(d) || host.includes("." + d)) return true;
-    } else if (host === d || host.endsWith("." + d)) {
+    if (host === d || host.endsWith("." + d)) {
       return true;
     }
   }
@@ -122,22 +101,15 @@ function isAdRequest(url, resourceType) {
       return true;
     }
   }
-
-  // Block suspicious third-party beacon/ping/tracking requests
-  if (resourceType === "beacon" || resourceType === "ping") {
-    if (mainPageHost && getRootDomain(host) !== getRootDomain(mainPageHost)) {
-      return true;
-    }
-  }
-
   return false;
 }
 
-function classifyMediaUrl(url, contentType) {
+function classifyMediaUrl(url, contentType, contentLength, statusCode, hasContentRange) {
   if (!url || !url.startsWith("http")) return null;
   const cleanUrl = url.split("?")[0].split("#")[0].toLowerCase();
   const ct = (contentType || "").toLowerCase();
 
+  // Ignore small media segments, images, fonts & stylesheets
   if (
     cleanUrl.endsWith(".ts") ||
     cleanUrl.endsWith(".m4s") ||
@@ -148,13 +120,23 @@ function classifyMediaUrl(url, contentType) {
     cleanUrl.endsWith(".png") ||
     cleanUrl.endsWith(".webp") ||
     cleanUrl.endsWith(".gif") ||
+    cleanUrl.endsWith(".svg") ||
+    cleanUrl.endsWith(".css") ||
+    cleanUrl.endsWith(".woff2") ||
+    cleanUrl.endsWith(".js") ||
     cleanUrl.includes("init.mp4") ||
     cleanUrl.includes("seg-") ||
-    cleanUrl.includes("chunk-")
+    cleanUrl.includes("chunk-") ||
+    ct.startsWith("image/") ||
+    ct.startsWith("font/") ||
+    ct.includes("javascript") ||
+    ct.includes("text/html") ||
+    ct.includes("text/css")
   ) {
     return null;
   }
 
+  // Subtitles
   if (
     cleanUrl.endsWith(".vtt") ||
     cleanUrl.endsWith(".srt") ||
@@ -168,15 +150,19 @@ function classifyMediaUrl(url, contentType) {
     };
   }
 
+  // HLS playlists (including extensionless / obfuscated playlists detected by Content-Type!)
   if (
     cleanUrl.endsWith(".m3u8") ||
     url.toLowerCase().includes(".m3u8?") ||
-    url.toLowerCase().includes("m3u8") && ct.includes("text/plain") ||
-    ct.includes("mpegurl")
+    cleanUrl.endsWith("/master.txt") ||
+    ct.includes("mpegurl") ||
+    ct.includes("x-mpegurl") ||
+    (url.toLowerCase().includes("m3u8") && ct.includes("text/plain"))
   ) {
     return { kind: "stream", mimeType: "application/x-mpegURL", hint: inferQualityHint(url, "HLS") };
   }
 
+  // DASH manifests
   if (
     cleanUrl.endsWith(".mpd") ||
     url.toLowerCase().includes(".mpd?") ||
@@ -185,16 +171,30 @@ function classifyMediaUrl(url, contentType) {
     return { kind: "stream", mimeType: "application/dash+xml", hint: inferQualityHint(url, "DASH") };
   }
 
+  // Direct MP4 / MKV / WebM by extension or video/* Content-Type
   if (
     cleanUrl.endsWith(".mp4") ||
     cleanUrl.endsWith(".mkv") ||
     cleanUrl.endsWith(".webm") ||
-    ct.startsWith("video/mp4") ||
-    ct.startsWith("video/x-matroska") ||
-    ct.startsWith("video/webm")
+    ct.startsWith("video/")
   ) {
-    const format = cleanUrl.endsWith(".mkv") ? "MKV" : (cleanUrl.endsWith(".webm") ? "WEBM" : "MP4");
-    return { kind: "stream", mimeType: ct || "video/mp4", hint: inferQualityHint(url, format) };
+    // Ignore tiny preview/ad clips under 400 KB if length is known
+    if (contentLength > 0 && contentLength < 400000 && !hasContentRange) {
+      return null;
+    }
+    const format = cleanUrl.endsWith(".mkv") || ct.includes("matroska")
+      ? "MKV"
+      : (cleanUrl.endsWith(".webm") || ct.includes("webm") ? "WEBM" : "MP4");
+    const mime = ct.startsWith("video/") ? ct.split(";")[0].trim() : (format === "MKV" ? "video/x-matroska" : "video/mp4");
+    return { kind: "stream", mimeType: mime, hint: inferQualityHint(url, format) };
+  }
+
+  // Extensionless tokenized video streams (e.g. CDN serving MP4 as application/octet-stream with 206 Partial Content or > 2MB)
+  if (
+    (ct.includes("octet-stream") || ct === "") &&
+    ((statusCode === 206 && hasContentRange) || contentLength > 2000000)
+  ) {
+    return { kind: "stream", mimeType: "video/mp4", hint: inferQualityHint(url, "HD Video") };
   }
 
   return null;
@@ -256,7 +256,7 @@ function extractFilename(url) {
   }
 }
 
-// 1. Block ad, tracker, popunder & VAST requests before they hit the network
+// 1. Block high-confidence ad, popunder & VAST requests before they hit the network
 browser.webRequest.onBeforeRequest.addListener(
   (details) => {
     if (isAdRequest(details.url, details.type)) {
@@ -270,7 +270,7 @@ browser.webRequest.onBeforeRequest.addListener(
   ["blocking"]
 );
 
-// 2. Capture headers (Referer, Origin, User-Agent, Cookie) for native Media3 playback
+// 2. Capture complete headers (Referer, Origin, User-Agent, Cookie) including iframe origin fallback!
 browser.webRequest.onBeforeSendHeaders.addListener(
   (details) => {
     const headersMap = {};
@@ -288,13 +288,20 @@ browser.webRequest.onBeforeSendHeaders.addListener(
         }
       }
     }
+    // Fallback Referer from iframe/document URL if header wasn't explicitly populated
+    if (!headersMap["Referer"] && !headersMap["referer"]) {
+      const ref = details.documentUrl || details.originUrl || "";
+      if (ref.startsWith("http")) {
+        headersMap["Referer"] = ref;
+      }
+    }
     pendingHeaders.set(details.requestId, headersMap);
-    if (pendingHeaders.size > 250) {
+    if (pendingHeaders.size > 300) {
       const firstKey = pendingHeaders.keys().next().value;
       pendingHeaders.delete(firstKey);
     }
 
-    const byUrl = classifyMediaUrl(details.url, "");
+    const byUrl = classifyMediaUrl(details.url, "", 0, 200, false);
     if (byUrl) {
       reportMedia(details.url, byUrl, headersMap);
     }
@@ -303,7 +310,7 @@ browser.webRequest.onBeforeSendHeaders.addListener(
   ["requestHeaders"]
 );
 
-// 3. Inspect response Content-Type (catches obfuscated video stream URLs!)
+// 3. Inspect response Content-Type, Content-Length & 206 Partial Content (catches extensionless CDN streams!)
 browser.webRequest.onHeadersReceived.addListener(
   (details) => {
     const headersMap = pendingHeaders.get(details.requestId) || {};
@@ -311,15 +318,17 @@ browser.webRequest.onHeadersReceived.addListener(
 
     if (details.statusCode >= 200 && details.statusCode < 400) {
       let contentType = "";
+      let contentLength = 0;
+      let hasContentRange = false;
       if (Array.isArray(details.responseHeaders)) {
         for (const h of details.responseHeaders) {
-          if (h.name.toLowerCase() === "content-type") {
-            contentType = h.value || "";
-            break;
-          }
+          const n = h.name.toLowerCase();
+          if (n === "content-type") contentType = h.value || "";
+          else if (n === "content-length") contentLength = parseInt(h.value || "0", 10) || 0;
+          else if (n === "content-range") hasContentRange = true;
         }
       }
-      const cls = classifyMediaUrl(details.url, contentType);
+      const cls = classifyMediaUrl(details.url, contentType, contentLength, details.statusCode, hasContentRange);
       if (cls) {
         reportMedia(details.url, cls, headersMap);
       }
@@ -340,18 +349,25 @@ function sendToActiveTab(commandObj) {
   }).catch(() => {});
 }
 
-// 5. Listen for structured messages from content.js (search cards, episodes, servers, media)
+// 5. Listen for structured messages from content.js (all frames including embedded video iframes!)
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (!msg || typeof msg !== "object") return;
   if (msg.type === "dom_video" && msg.url) {
-    const cls = classifyMediaUrl(msg.url, msg.mimeType || "video/mp4") || {
+    const cls = classifyMediaUrl(msg.url, msg.mimeType || "video/mp4", 0, 200, false) || {
       kind: "stream",
       mimeType: msg.mimeType || "video/mp4",
       hint: "HTML5"
     };
     const headers = {};
-    if (sender && sender.tab && sender.tab.url) {
+    if (msg.referer && msg.referer.startsWith("http")) {
+      headers["Referer"] = msg.referer;
+    } else if (sender && sender.url && sender.url.startsWith("http")) {
+      headers["Referer"] = sender.url;
+    } else if (sender && sender.tab && sender.tab.url) {
       headers["Referer"] = sender.tab.url;
+    }
+    if (msg.cookie) {
+      headers["Cookie"] = msg.cookie;
     }
     reportMedia(msg.url, cls, headers);
   } else if (msg.type === "dom_subtitle" && msg.url) {
@@ -400,6 +416,8 @@ try {
       sendToActiveTab({ type: "click_server_option", serverId: String(msg.serverId) });
     } else if (msg.type === "scan_all_servers") {
       sendToActiveTab({ type: "scan_all_servers" });
+    } else if (msg.type === "trigger_player_play") {
+      sendToActiveTab({ type: "trigger_player_play" });
     } else if (msg.type === "rescan_page") {
       sendToActiveTab({ type: "rescan_page" });
     }

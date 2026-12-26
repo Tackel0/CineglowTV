@@ -76,7 +76,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.betterflix.tv.BetterFlixApp
 import com.betterflix.tv.data.DetectedStream
 import com.betterflix.tv.data.RemoteCommand
@@ -206,6 +208,7 @@ class BrowserActivity : AppCompatActivity() {
         val sessionSettings = GeckoSessionSettings.Builder()
             .usePrivateMode(false)
             .useTrackingProtection(settings.adblockEnabled)
+            .suspendMediaWhenInactive(false)
             .userAgentMode(
                 if (settings.desktopUserAgent) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                 else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
@@ -218,6 +221,25 @@ class BrowserActivity : AppCompatActivity() {
             .build()
 
         geckoSession = GeckoSession(sessionSettings)
+
+        // CRITICAL FIX for embedded web video players: grant autoplay, storage access & EME/media permissions!
+        geckoSession.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission
+            ): GeckoResult<Int> {
+                return when (perm.permission) {
+                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE,
+                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE,
+                    GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS,
+                    GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS,
+                    GeckoSession.PermissionDelegate.PERMISSION_TRACKING ->
+                        GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+                    else ->
+                        GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                }
+            }
+        }
 
         geckoSession.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
@@ -308,19 +330,22 @@ class BrowserActivity : AppCompatActivity() {
             }
         }
         lifecycleScope.launch {
-            app.repository.remoteCommands.collect { cmd ->
-                when (cmd) {
-                    is RemoteCommand.OpenBrowser -> geckoSession.loadUri(cmd.url)
-                    is RemoteCommand.PlayStream -> {
-                        PlayerActivity.start(
-                            context = this@BrowserActivity,
-                            streamUrl = cmd.url,
-                            title = cmd.title,
-                            sourcePageUrl = cmd.sourcePageUrl,
-                            headers = cmd.headers,
-                            subtitleUrls = listOfNotNull(cmd.subtitleUrl),
-                            resumePositionMs = cmd.resumePositionMs
-                        )
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                app.repository.remoteCommands.collect { cmd ->
+                    when (cmd) {
+                        is RemoteCommand.OpenBrowser -> geckoSession.loadUri(cmd.url)
+                        is RemoteCommand.PlayStream -> {
+                            PlayerActivity.start(
+                                context = this@BrowserActivity,
+                                streamUrl = cmd.url,
+                                title = cmd.title,
+                                sourcePageUrl = cmd.sourcePageUrl,
+                                mimeType = cmd.mimeType,
+                                headers = cmd.headers,
+                                subtitleUrls = listOfNotNull(cmd.subtitleUrl),
+                                resumePositionMs = cmd.resumePositionMs
+                            )
+                        }
                     }
                 }
             }
@@ -337,13 +362,14 @@ class BrowserActivity : AppCompatActivity() {
 
     private fun triggerScanAllSources() {
         isScanningServers.value = true
-        statusNotice.value = "📡 Durchsuche alle Streaming-Quellen dieser Seite..."
+        statusNotice.value = "📡 Durchsuche alle Streaming-Quellen & stoße Player an..."
         app.geckoManager.scanAllServers()
+        app.geckoManager.triggerEmbeddedPlayerPlay()
         lifecycleScope.launch {
             delay(8500)
             isScanningServers.value = false
             val count = app.geckoManager.detectedStreams.value.size
-            statusNotice.value = if (count > 0) "✅ $count Stream(s) gefunden!" else "Tipp: Wähle eine Quelle oder wechsle kurz in den Web-Modus"
+            statusNotice.value = if (count > 0) "✅ $count Stream(s) gefunden!" else "Tipp: Wechsle kurz in „Web-Ansicht“ und klicke Play — dann erscheint der Stream oben!"
         }
     }
 
@@ -356,14 +382,16 @@ class BrowserActivity : AppCompatActivity() {
         PlayerActivity.start(
             context = this,
             streamUrl = stream.url,
-            title = currentTitle.value.ifBlank { "BetterFlix Stream" },
+            title = currentTitle.value.ifBlank { "CineglowTV Stream" },
             sourcePageUrl = currentUrl.value,
+            mimeType = stream.mimeType,
             headers = stream.headers,
             subtitleUrls = subs.map { it.url },
             alternativeStreamUrls = allStreams.map { it.url },
             alternativeStreamLabels = allStreams.map {
                 (it.qualityHint.ifBlank { "Stream" }) + " • " + it.url.takeLast(32)
             },
+            alternativeStreamMimes = allStreams.map { it.mimeType },
             resumePositionMs = resumePos,
             nextEpisodeUrl = nextEp?.first,
             nextEpisodeTitle = nextEp?.second
@@ -512,9 +540,10 @@ class BrowserActivity : AppCompatActivity() {
         }
 
         // DEFAULT: Clean, Ad-Free, Native Fire TV & Tablet Smart Hub UI
-        val searchFocus = remember { FocusRequester() }
+        // Focus the "Suchen" button (not the TextField directly) so Android TV doesn't auto-pop the keyboard over the posters!
+        val primaryBtnFocus = remember { FocusRequester() }
         LaunchedEffect(Unit) {
-            runCatching { searchFocus.requestFocus() }
+            runCatching { primaryBtnFocus.requestFocus() }
         }
 
         BoxWithConstraints(
@@ -586,10 +615,14 @@ class BrowserActivity : AppCompatActivity() {
                         if (!isCompact) {
                             SmallPillButton(
                                 icon = Icons.Default.BookmarkAdd,
-                                label = "Speichern",
+                                label = "Merken",
                                 onClick = {
-                                    app.repository.addSource(name = title, rawUrl = url)
-                                    statusNotice.value = "⭐ Als Quelle gespeichert"
+                                    val added = app.repository.toggleLibraryItem(
+                                        title = title.ifBlank { "Serie / Film" },
+                                        url = url,
+                                        type = "website"
+                                    )
+                                    statusNotice.value = if (added) "❤️ Zur Bibliothek hinzugefügt" else "Aus Bibliothek entfernt"
                                 }
                             )
                         }
@@ -632,9 +665,7 @@ class BrowserActivity : AppCompatActivity() {
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { triggerSiteSearch(query) }),
-                            modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(searchFocus),
+                            modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = Color.White,
@@ -650,6 +681,7 @@ class BrowserActivity : AppCompatActivity() {
                             icon = Icons.Default.Search,
                             label = "Suchen",
                             accent = true,
+                            modifier = Modifier.focusRequester(primaryBtnFocus),
                             onClick = { triggerSiteSearch(query) }
                         )
 
@@ -1004,6 +1036,7 @@ class BrowserActivity : AppCompatActivity() {
         icon: ImageVector,
         label: String,
         accent: Boolean = false,
+        modifier: Modifier = Modifier,
         onClick: () -> Unit
     ) {
         var focused by remember { mutableStateOf(false) }
@@ -1014,7 +1047,7 @@ class BrowserActivity : AppCompatActivity() {
             else -> Color(0xFF1E293B)
         }
         Row(
-            modifier = Modifier
+            modifier = modifier
                 .graphicsLayer { scaleX = scale; scaleY = scale }
                 .clip(RoundedCornerShape(10.dp))
                 .background(bg)

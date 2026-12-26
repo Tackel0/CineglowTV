@@ -13,11 +13,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebExtensionController
 
 class GeckoRuntimeManager(
     private val appContext: Context,
@@ -56,15 +58,17 @@ class GeckoRuntimeManager(
         runtimeInstance?.let { return it }
 
         val settings = repository.settings.value
+        // Use ACCEPT_NON_TRACKERS + STANDARD ETP so cross-origin embedded video player iframes load & play properly,
+        // while uBlock Origin + BetterFlix Shield aggressively block actual ads & popunders!
         val cbSettings = ContentBlocking.Settings.Builder()
             .antiTracking(
-                if (settings.adblockEnabled) ContentBlocking.AntiTracking.STRICT
+                if (settings.adblockEnabled) ContentBlocking.AntiTracking.DEFAULT
                 else ContentBlocking.AntiTracking.NONE
             )
             .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
-            .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY)
+            .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS)
             .enhancedTrackingProtectionLevel(
-                if (settings.adblockEnabled) ContentBlocking.EtpLevel.STRICT
+                if (settings.adblockEnabled) ContentBlocking.EtpLevel.DEFAULT
                 else ContentBlocking.EtpLevel.NONE
             )
             .build()
@@ -79,6 +83,33 @@ class GeckoRuntimeManager(
 
         val rt = GeckoRuntime.create(appContext, runtimeSettings)
         runtimeInstance = rt
+        // Required by GeckoView so WebExtension installs (like uBlock Origin) are approved without failing on InstallPrompt!
+        rt.webExtensionController.setPromptDelegate(object : WebExtensionController.PromptDelegate {
+            override fun onInstallPromptRequest(
+                extension: WebExtension,
+                permissions: Array<String>,
+                origins: Array<String>,
+                dataCollectionPermissions: Array<String>
+            ): GeckoResult<WebExtension.PermissionPromptResponse> {
+                return GeckoResult.fromValue(
+                    WebExtension.PermissionPromptResponse(true, true, false)
+                )
+            }
+
+            override fun onUpdatePrompt(
+                extension: WebExtension,
+                permissions: Array<String>,
+                origins: Array<String>,
+                dataCollectionPermissions: Array<String>
+            ): GeckoResult<AllowOrDeny> = GeckoResult.fromValue(AllowOrDeny.ALLOW)
+
+            override fun onOptionalPrompt(
+                extension: WebExtension,
+                permissions: Array<String>,
+                origins: Array<String>,
+                dataCollectionPermissions: Array<String>
+            ): GeckoResult<AllowOrDeny> = GeckoResult.fromValue(AllowOrDeny.ALLOW)
+        })
         installBuiltInShield(rt)
         ensureUBlockOriginActive(rt)
         return rt
@@ -314,6 +345,10 @@ class GeckoRuntimeManager(
         postToExtension(JSONObject().put("type", "scan_all_servers"))
     }
 
+    fun triggerEmbeddedPlayerPlay() {
+        postToExtension(JSONObject().put("type", "trigger_player_play"))
+    }
+
     fun rescanPage() {
         postToExtension(JSONObject().put("type", "rescan_page"))
     }
@@ -344,6 +379,7 @@ class GeckoRuntimeManager(
                     if (ext != null) {
                         repository.updateSettings { it.copy(uBlockInstalled = true) }
                         _uBlockStatus.value = "uBlock Origin aktiv (v${ext.metaData.version})"
+                        Log.i(TAG, "SUCCESS: ${_uBlockStatus.value}")
                         onComplete(true, _uBlockStatus.value)
                     } else {
                         _uBlockStatus.value = "uBlock Origin konnte nicht geladen werden"

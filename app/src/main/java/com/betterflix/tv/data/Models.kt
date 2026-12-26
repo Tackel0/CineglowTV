@@ -8,6 +8,80 @@ enum class VideoQualityPreference(val label: String, val maxWidth: Int, val maxH
     HD_720("HD (720p)", 1280, 720)
 }
 
+enum class PlayerResizeMode(val label: String) {
+    FIT("Anpassen (Original)"),
+    ZOOM("Zoom (Vollbild)"),
+    FILL("Strecken")
+}
+
+enum class SubtitleTheme(val label: String) {
+    CLASSIC_WHITE("Weiß + Schatten"),
+    CINEMA_YELLOW("Gelb (Kino)"),
+    HIGH_CONTRAST("Schwarz hinterlegt")
+}
+
+enum class LibraryStatus(val label: String) {
+    WATCHING("Am Schauen"),
+    PLAN_TO_WATCH("Merkliste"),
+    COMPLETED("Gesehen")
+}
+
+data class LibraryItem(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val url: String,
+    val posterUrl: String = "",
+    val type: String = "series", // "movie", "series", "website"
+    val status: LibraryStatus = LibraryStatus.PLAN_TO_WATCH,
+    val isDirectStream: Boolean = false,
+    val addonId: String = "",
+    val mediaId: String = "",
+    val addedAt: Long = System.currentTimeMillis()
+)
+
+data class InstalledAddon(
+    val id: String,
+    val name: String,
+    val manifestUrl: String,
+    val baseUrl: String,
+    val description: String = "",
+    val enabled: Boolean = true,
+    val priority: Int = 0,
+    val isBuiltIn: Boolean = false
+)
+
+data class CatalogItem(
+    val id: String,
+    val type: String, // "movie" or "series"
+    val title: String,
+    val posterUrl: String = "",
+    val backdropUrl: String = "",
+    val description: String = "",
+    val year: String = "",
+    val rating: String = "",
+    val addonId: String = "",
+    val addonBaseUrl: String = ""
+)
+
+data class AddonEpisode(
+    val id: String,
+    val title: String,
+    val season: Int,
+    val episode: Int,
+    val overview: String = "",
+    val thumbnailUrl: String = ""
+)
+
+data class AddonStreamOption(
+    val title: String,
+    val url: String,
+    val addonName: String = "",
+    val qualityLabel: String = "",
+    val headers: Map<String, String> = emptyMap(),
+    val mimeType: String = "",
+    val subtitles: List<DetectedSubtitle> = emptyList()
+)
+
 data class StreamingSource(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -25,6 +99,7 @@ data class WatchProgress(
     val title: String,
     val streamUrl: String,
     val sourcePageUrl: String = "",
+    val mimeType: String = "",
     val headers: Map<String, String> = emptyMap(),
     val subtitleUrls: List<String> = emptyList(),
     val positionMs: Long = 0L,
@@ -76,10 +151,14 @@ data class DetectedSubtitle(
 data class AppSettings(
     val preferredAudioLang: String = "de",
     val secondaryAudioLang: String = "en",
-    val preferredSubtitleLang: String = "de", // "off", "de", "en", "tr", "fr", "es", ...
+    val preferredSubtitleLang: String = "de",
     val forcedSubtitlesOnly: Boolean = false,
     val subtitleScale: Float = 1.15f,
+    val subtitleTheme: SubtitleTheme = SubtitleTheme.CLASSIC_WHITE,
     val maxQuality: VideoQualityPreference = VideoQualityPreference.MAX_4K,
+    val resizeMode: PlayerResizeMode = PlayerResizeMode.FIT,
+    val audioBoostDb: Int = 0, // 0..15 dB LoudnessEnhancer boost
+    val skipIntroSeconds: Int = 85,
     val dolbyAtmosPassthrough: Boolean = true,
     val adblockEnabled: Boolean = true,
     val blockPopups: Boolean = true,
@@ -95,6 +174,7 @@ sealed class RemoteCommand {
         val url: String,
         val title: String = "Stream",
         val sourcePageUrl: String = "",
+        val mimeType: String = "",
         val subtitleUrl: String? = null,
         val headers: Map<String, String> = emptyMap(),
         val resumePositionMs: Long = 0L

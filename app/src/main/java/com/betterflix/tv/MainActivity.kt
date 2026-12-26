@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,17 +35,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -53,6 +62,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,17 +80,29 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.betterflix.tv.browser.BrowserActivity
 import com.betterflix.tv.companion.QrCodeGenerator
+import com.betterflix.tv.data.AddonEpisode
+import com.betterflix.tv.data.AddonStreamOption
 import com.betterflix.tv.data.AppSettings
 import com.betterflix.tv.data.BetterFlixRepository
+import com.betterflix.tv.data.CatalogItem
+import com.betterflix.tv.data.InstalledAddon
 import com.betterflix.tv.data.LanguageOptions
+import com.betterflix.tv.data.LibraryItem
+import com.betterflix.tv.data.LibraryStatus
+import com.betterflix.tv.data.PlayerResizeMode
 import com.betterflix.tv.data.RemoteCommand
 import com.betterflix.tv.data.StreamingSource
+import com.betterflix.tv.data.StremioAddonClient
+import com.betterflix.tv.data.SubtitleTheme
 import com.betterflix.tv.data.VideoQualityPreference
 import com.betterflix.tv.data.WatchProgress
 import com.betterflix.tv.player.PlayerActivity
+import com.betterflix.tv.ui.components.RemotePosterImage
 import com.betterflix.tv.ui.theme.BetterFlixTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -92,7 +114,8 @@ class MainActivity : ComponentActivity() {
     private enum class NavTab(val label: String, val icon: ImageVector) {
         HOME("Start", Icons.Default.Home),
         SEARCH("Suchen", Icons.Default.Search),
-        QR("QR-Sync", Icons.Default.QrCode2),
+        LIBRARY("Bibliothek", Icons.Default.Bookmarks),
+        EXTENSIONS("Addons/QR", Icons.Default.Extension),
         SETTINGS("Optionen", Icons.Default.Settings)
     }
 
@@ -100,28 +123,29 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         app = application as BetterFlixApp
 
-        // Pre-warm GeckoView & auto-install uBlock Origin in background so ads are blocked immediately!
+        // Pre-warm GeckoView & auto-install uBlock Origin in background
         lifecycleScope.launch {
             delay(400)
             runCatching { app.geckoManager.getRuntime() }
         }
 
         lifecycleScope.launch {
-            app.repository.remoteCommands.collect { cmd ->
-                when (cmd) {
-                    is RemoteCommand.OpenBrowser -> {
-                        BrowserActivity.start(this@MainActivity, cmd.url, cmd.title)
-                    }
-                    is RemoteCommand.PlayStream -> {
-                        PlayerActivity.start(
-                            context = this@MainActivity,
-                            streamUrl = cmd.url,
-                            title = cmd.title,
-                            sourcePageUrl = cmd.sourcePageUrl,
-                            headers = cmd.headers,
-                            subtitleUrls = listOfNotNull(cmd.subtitleUrl),
-                            resumePositionMs = cmd.resumePositionMs
-                        )
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                app.repository.remoteCommands.collect { cmd ->
+                    when (cmd) {
+                        is RemoteCommand.OpenBrowser -> BrowserActivity.start(this@MainActivity, cmd.url, cmd.title)
+                        is RemoteCommand.PlayStream -> {
+                            PlayerActivity.start(
+                                context = this@MainActivity,
+                                streamUrl = cmd.url,
+                                title = cmd.title,
+                                sourcePageUrl = cmd.sourcePageUrl,
+                                mimeType = cmd.mimeType,
+                                headers = cmd.headers,
+                                subtitleUrls = listOfNotNull(cmd.subtitleUrl),
+                                resumePositionMs = cmd.resumePositionMs
+                            )
+                        }
                     }
                 }
             }
@@ -156,6 +180,7 @@ class MainActivity : ComponentActivity() {
             streamUrl = item.streamUrl,
             title = item.title,
             sourcePageUrl = item.sourcePageUrl,
+            mimeType = item.mimeType,
             headers = item.headers,
             subtitleUrls = item.subtitleUrls,
             resumePositionMs = resumePos,
@@ -185,40 +210,62 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun CineglowRootScreen() {
         var currentTab by remember { mutableStateOf(NavTab.HOME) }
+        var selectedCatalogItem by remember { mutableStateOf<CatalogItem?>(null) }
+
         val continueWatching by app.repository.continueWatching.collectAsState()
         val sources by app.repository.sources.collectAsState()
+        val addons by app.repository.addons.collectAsState()
+        val library by app.repository.library.collectAsState()
         val recent by app.repository.recentHistory.collectAsState()
         val settings by app.repository.settings.collectAsState()
         val serverUrl by app.companionServer.serverUrl.collectAsState()
         val uBlockStatus by app.geckoManager.uBlockStatus.collectAsState()
 
-        BackHandler(enabled = currentTab != NavTab.HOME) {
-            currentTab = NavTab.HOME
+        var homeCatalog by remember { mutableStateOf<List<CatalogItem>>(StremioAddonClient.builtInCatalog()) }
+        LaunchedEffect(addons) {
+            homeCatalog = StremioAddonClient.searchAcrossAddons(addons, "")
+        }
+
+        BackHandler(enabled = selectedCatalogItem != null || currentTab != NavTab.HOME) {
+            if (selectedCatalogItem != null) {
+                selectedCatalogItem = null
+            } else {
+                currentTab = NavTab.HOME
+            }
         }
 
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(listOf(Color(0xFF0E1424), Color(0xFF070A10)))
-                )
+                .background(Brush.verticalGradient(listOf(Color(0xFF0E1424), Color(0xFF070A10))))
         ) {
             val isPortraitTablet = maxWidth < 700.dp
 
-            if (isPortraitTablet) {
-                // Tablet Portrait Layout: Content + Bottom Navigation Bar
+            if (selectedCatalogItem != null) {
+                MediaDetailScreen(
+                    item = selectedCatalogItem!!,
+                    addons = addons,
+                    settings = settings,
+                    isCompact = isPortraitTablet,
+                    onBack = { selectedCatalogItem = null }
+                )
+            } else if (isPortraitTablet) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Box(modifier = Modifier.weight(1f)) {
-                        TabContent(
+                        TabRouter(
                             tab = currentTab,
                             isCompact = true,
                             continueWatching = continueWatching,
                             sources = sources,
+                            addons = addons,
+                            library = library,
                             recent = recent,
+                            homeCatalog = homeCatalog,
                             settings = settings,
                             serverUrl = serverUrl,
                             uBlockStatus = uBlockStatus,
-                            onSelectTab = { currentTab = it }
+                            onSelectTab = { currentTab = it },
+                            onOpenCatalogItem = { selectedCatalogItem = it }
                         )
                     }
                     Row(
@@ -226,64 +273,41 @@ class MainActivity : ComponentActivity() {
                             .fillMaxWidth()
                             .background(Color(0xFF0D1320))
                             .border(1.dp, Color(0xFF1E293B))
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
                         NavTab.entries.forEach { tab ->
-                            BottomNavItem(
-                                tab = tab,
-                                selected = currentTab == tab,
-                                onClick = {
-                                    if (tab == NavTab.QR) app.companionServer.refreshAddress()
-                                    currentTab = tab
-                                }
-                            )
+                            BottomNavItem(tab, currentTab == tab) {
+                                if (tab == NavTab.EXTENSIONS) app.companionServer.refreshAddress()
+                                currentTab = tab
+                            }
                         }
                     }
                 }
             } else {
-                // Fire TV & Landscape Tablet Layout: Classic Netflix-style Left Navigation Rail
                 Row(modifier = Modifier.fillMaxSize()) {
                     Column(
                         modifier = Modifier
-                            .width(116.dp)
+                            .width(114.dp)
                             .fillMaxHeight()
                             .background(Color(0xFF0B101C))
                             .border(1.dp, Color(0xFF1B2436))
-                            .padding(vertical = 22.dp, horizontal = 10.dp),
+                            .padding(vertical = 20.dp, horizontal = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "CINE",
-                            color = Color(0xFFE50914),
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 1.sp
-                        )
-                        Text(
-                            text = "GLOW",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Light,
-                            letterSpacing = 2.sp
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Text("CINE", color = Color(0xFFE50914), fontSize = 18.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+                        Text("GLOW", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Light, letterSpacing = 2.sp)
+                        Spacer(modifier = Modifier.height(10.dp))
 
                         NavTab.entries.forEach { tab ->
-                            RailNavItem(
-                                tab = tab,
-                                selected = currentTab == tab,
-                                onClick = {
-                                    if (tab == NavTab.QR) app.companionServer.refreshAddress()
-                                    currentTab = tab
-                                }
-                            )
+                            RailNavItem(tab, currentTab == tab) {
+                                if (tab == NavTab.EXTENSIONS) app.companionServer.refreshAddress()
+                                currentTab = tab
+                            }
                         }
 
                         Spacer(modifier = Modifier.weight(1f))
-
-                        // Shield / uBlock Indicator
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
                                 imageVector = Icons.Default.Shield,
@@ -300,16 +324,20 @@ class MainActivity : ComponentActivity() {
                     }
 
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        TabContent(
+                        TabRouter(
                             tab = currentTab,
                             isCompact = false,
                             continueWatching = continueWatching,
                             sources = sources,
+                            addons = addons,
+                            library = library,
                             recent = recent,
+                            homeCatalog = homeCatalog,
                             settings = settings,
                             serverUrl = serverUrl,
                             uBlockStatus = uBlockStatus,
-                            onSelectTab = { currentTab = it }
+                            onSelectTab = { currentTab = it },
+                            onOpenCatalogItem = { selectedCatalogItem = it }
                         )
                     }
                 }
@@ -318,33 +346,53 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun TabContent(
+    private fun TabRouter(
         tab: NavTab,
         isCompact: Boolean,
         continueWatching: List<WatchProgress>,
         sources: List<StreamingSource>,
+        addons: List<InstalledAddon>,
+        library: List<LibraryItem>,
         recent: List<StreamingSource>,
+        homeCatalog: List<CatalogItem>,
         settings: AppSettings,
         serverUrl: String,
         uBlockStatus: String,
-        onSelectTab: (NavTab) -> Unit
+        onSelectTab: (NavTab) -> Unit,
+        onOpenCatalogItem: (CatalogItem) -> Unit
     ) {
         when (tab) {
             NavTab.HOME -> HomeTabView(
                 isCompact = isCompact,
                 continueWatching = continueWatching,
                 sources = sources,
-                recent = recent,
+                homeCatalog = homeCatalog,
                 settings = settings,
                 uBlockStatus = uBlockStatus,
                 onGoSearch = { onSelectTab(NavTab.SEARCH) },
-                onGoQr = {
+                onGoExtensions = {
                     app.companionServer.refreshAddress()
-                    onSelectTab(NavTab.QR)
-                }
+                    onSelectTab(NavTab.EXTENSIONS)
+                },
+                onOpenCatalogItem = onOpenCatalogItem
             )
-            NavTab.SEARCH -> SearchTabView(isCompact = isCompact, sources = sources)
-            NavTab.QR -> QrSyncTabView(isCompact = isCompact, serverUrl = serverUrl)
+            NavTab.SEARCH -> SearchTabView(
+                isCompact = isCompact,
+                sources = sources,
+                addons = addons,
+                onOpenCatalogItem = onOpenCatalogItem
+            )
+            NavTab.LIBRARY -> LibraryTabView(
+                isCompact = isCompact,
+                library = library,
+                recent = recent,
+                onOpenCatalogItem = onOpenCatalogItem
+            )
+            NavTab.EXTENSIONS -> ExtensionsAndQrTabView(
+                isCompact = isCompact,
+                addons = addons,
+                serverUrl = serverUrl
+            )
             NavTab.SETTINGS -> SettingsTabView(
                 isCompact = isCompact,
                 settings = settings,
@@ -359,98 +407,112 @@ class MainActivity : ComponentActivity() {
         isCompact: Boolean,
         continueWatching: List<WatchProgress>,
         sources: List<StreamingSource>,
-        recent: List<StreamingSource>,
+        homeCatalog: List<CatalogItem>,
         settings: AppSettings,
         uBlockStatus: String,
         onGoSearch: () -> Unit,
-        onGoQr: () -> Unit
+        onGoExtensions: () -> Unit,
+        onOpenCatalogItem: (CatalogItem) -> Unit
     ) {
         val hPad = if (isCompact) 18.dp else 34.dp
         val initialFocus = remember { FocusRequester() }
-        LaunchedEffect(Unit) {
-            runCatching { initialFocus.requestFocus() }
-        }
+        LaunchedEffect(Unit) { runCatching { initialFocus.requestFocus() } }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = hPad, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(26.dp)
+            contentPadding = PaddingValues(horizontal = hPad, vertical = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
-            // Hero Quick-Search & Status Header
+            // Cinema Hero Banner
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                val hero = continueWatching.firstOrNull()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color(0xFF1F1016), Color(0xFF121A2D), Color(0xFF0C1220))
+                            )
+                        )
+                        .border(1.dp, Color(0xFF2B3852), RoundedCornerShape(20.dp))
+                        .padding(if (isCompact) 18.dp else 26.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "CineglowTV",
-                            color = Color.White,
-                            fontSize = if (isCompact) 24.sp else 30.sp,
-                            fontWeight = FontWeight.Black
+                            text = if (hero != null) "WEITER SCHAUEN • ${hero.episodeTag.ifBlank { "FILM" }}" else "CINEGLOW TV • 4K & DOLBY ATMOS",
+                            color = Color(0xFFE50914),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.sp
                         )
                         Text(
-                            text = "🔊 ${LanguageOptions.labelFor(settings.preferredAudioLang)} • " +
-                                "💬 ${LanguageOptions.labelFor(settings.preferredSubtitleLang)} • " +
-                                (if (settings.dolbyAtmosPassthrough) "Dolby Atmos AN" else "Stereo") +
-                                " • " + (uBlockStatus.ifBlank { if (settings.adblockEnabled) "Adblock AN" else "Adblock AUS" }),
-                            color = Color(0xFF94A3B8),
-                            fontSize = 13.sp,
+                            text = hero?.seriesTitle?.ifBlank { hero.title } ?: "Dein Heimkino für Fire TV & Tablet",
+                            color = Color.White,
+                            fontSize = if (isCompact) 22.sp else 28.sp,
+                            fontWeight = FontWeight.Black,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FocusButton(
-                            icon = Icons.Default.Search,
-                            label = "Serie / Film suchen",
-                            accent = true,
-                            modifier = if (continueWatching.isEmpty() && sources.isEmpty()) Modifier.focusRequester(initialFocus) else Modifier,
-                            onClick = onGoSearch
+                        Text(
+                            text = if (hero != null) {
+                                "${hero.title} • ${if (hero.remainingMinutes > 0) "${hero.remainingMinutes} min übrig" else "Bereit zum Start"}"
+                            } else {
+                                "🔊 ${LanguageOptions.labelFor(settings.preferredAudioLang)} • 💬 ${LanguageOptions.labelFor(settings.preferredSubtitleLang)} • " +
+                                    (if (settings.dolbyAtmosPassthrough) "Dolby Atmos AN" else "Stereo") + " • " +
+                                    (uBlockStatus.ifBlank { if (settings.adblockEnabled) "uBlock / Shield AN" else "Adblock AUS" })
+                            },
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 13.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        if (!isCompact) {
-                            FocusButton(
-                                icon = Icons.Default.QrCode2,
-                                label = "QR-Code",
-                                onClick = onGoQr
-                            )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (hero != null) {
+                                FocusButton(
+                                    icon = Icons.Default.PlayArrow,
+                                    label = "Weiter schauen",
+                                    accent = true,
+                                    modifier = Modifier.focusRequester(initialFocus),
+                                    onClick = { resumeWatchProgress(hero) }
+                                )
+                                if (hero.hasNextEpisodeAction) {
+                                    FocusButton(
+                                        icon = Icons.Default.SkipNext,
+                                        label = "Nächste Folge",
+                                        onClick = { openNextEpisode(hero) }
+                                    )
+                                }
+                            } else {
+                                FocusButton(
+                                    icon = Icons.Default.Search,
+                                    label = "Serie / Film suchen",
+                                    accent = true,
+                                    modifier = Modifier.focusRequester(initialFocus),
+                                    onClick = onGoSearch
+                                )
+                                FocusButton(
+                                    icon = Icons.Default.Extension,
+                                    label = "QR / Addons",
+                                    onClick = onGoExtensions
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // 1. WEITER SCHAUEN (Always prominently at the top!)
-            item {
-                Column {
-                    Text(
-                        text = "▶ Weiter schauen",
-                        color = Color.White,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    if (continueWatching.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color(0xFF121826))
-                                .border(1.dp, Color(0xFF243047), RoundedCornerShape(14.dp))
-                                .padding(18.dp)
-                        ) {
-                            Text(
-                                text = "Hier erscheinen automatisch deine zuletzt geschauten Serien & Filme mit Fortschrittsbalken und „Nächste Folge“-Button.",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 14.sp
-                            )
-                        }
-                    } else {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            itemsIndexed(continueWatching, key = { _, item -> item.id }) { idx, item ->
+            // 1. WEITER SCHAUEN ROW
+            if (continueWatching.isNotEmpty()) {
+                item {
+                    Column {
+                        Text("▶ Zuletzt geschaut", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            items(continueWatching, key = { it.id }) { item ->
                                 ContinueWatchingTile(
                                     item = item,
-                                    modifier = if (idx == 0) Modifier.focusRequester(initialFocus) else Modifier,
                                     onResume = { resumeWatchProgress(item) },
                                     onNextEpisode = { openNextEpisode(item) }
                                 )
@@ -460,43 +522,28 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // 2. MEINE STREAMING-QUELLEN (Clean single-focus cards — predictable D-Pad navigation!)
+            // 2. MEINE STREAMING-WEBSITES & QUELLEN
             item {
                 Column {
-                    Text(
-                        text = "📺 Meine Streaming-Websites & Quellen",
-                        color = Color.White,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        itemsIndexed(sources, key = { _, item -> item.id }) { idx, src ->
-                            CleanSourceCard(
-                                rank = idx + 1,
-                                source = src,
-                                modifier = if (idx == 0 && continueWatching.isEmpty()) Modifier.focusRequester(initialFocus) else Modifier,
-                                onClick = { openSource(src) }
-                            )
+                    Text("📺 Meine Streaming-Websites & Quellen", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        itemsIndexed(sources, key = { _, s -> s.id }) { idx, src ->
+                            CleanSourceCard(rank = idx + 1, source = src) { openSource(src) }
                         }
                     }
                 }
             }
 
-            // 3. ZULETZT GEÖFFNET
-            if (recent.isNotEmpty()) {
+            // 3. KATALOG (Addons & Open Cinema 4K)
+            if (homeCatalog.isNotEmpty()) {
                 item {
                     Column {
-                        Text(
-                            text = "🕒 Zuletzt geöffnet",
-                            color = Color.White,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text("🎬 Katalog & Player-Demos (Addons)", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                         Spacer(modifier = Modifier.height(10.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            items(recent) { item ->
-                                CleanHistoryCard(item) { openSource(item) }
+                            items(homeCatalog, key = { "${it.type}:${it.id}" }) { cat ->
+                                CatalogPosterCard(item = cat) { onOpenCatalogItem(cat) }
                             }
                         }
                     }
@@ -506,80 +553,110 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun SearchTabView(isCompact: Boolean, sources: List<StreamingSource>) {
+    private fun SearchTabView(
+        isCompact: Boolean,
+        sources: List<StreamingSource>,
+        addons: List<InstalledAddon>,
+        onOpenCatalogItem: (CatalogItem) -> Unit
+    ) {
         var query by remember { mutableStateOf("") }
         var directUrl by remember { mutableStateOf("") }
-        val hPad = if (isCompact) 18.dp else 36.dp
+        var addonResults by remember { mutableStateOf<List<CatalogItem>>(emptyList()) }
+        var searching by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        val hPad = if (isCompact) 18.dp else 34.dp
         val searchFocus = remember { FocusRequester() }
 
-        LaunchedEffect(Unit) {
-            runCatching { searchFocus.requestFocus() }
+        LaunchedEffect(Unit) { runCatching { searchFocus.requestFocus() } }
+
+        fun runAddonSearch() {
+            scope.launch {
+                searching = true
+                addonResults = StremioAddonClient.searchAcrossAddons(addons, query)
+                searching = false
+            }
         }
 
         val webSources = sources.filterNot { it.isDirectStream }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = hPad, vertical = 26.dp),
+            contentPadding = PaddingValues(horizontal = hPad, vertical = 24.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             item {
-                Text("🔍 Serie oder Film suchen", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("🔍 Globale Suche (Addons & Websites)", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Gib einen Titel ein und wähle unten deine Streaming-Website — CineglowTV öffnet sie werbefrei im TV-Modus, sucht automatisch und scannt alle verfügbaren Quellen.",
+                    text = "Suche gleichzeitig in allen aktiven Addons oder starte die werbefreie TV-Suche direkt auf einer deiner Streaming-Websites.",
                     color = Color(0xFF94A3B8),
-                    fontSize = 14.sp
+                    fontSize = 13.sp
                 )
             }
 
             item {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Titel eingeben (z. B. Serien- oder Filmname)...", color = Color(0xFF64748B)) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFFE50914)) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = {
-                        val first = webSources.firstOrNull()
-                        if (first != null && query.isNotBlank()) {
-                            openSource(first, initialSearch = query)
-                        }
-                    }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(searchFocus),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedContainerColor = Color(0xFF121826),
-                        unfocusedContainerColor = Color(0xFF121826),
-                        focusedBorderColor = Color(0xFFE50914),
-                        unfocusedBorderColor = Color(0xFF334155)
-                    )
-                )
-            }
-
-            item {
-                Text("Website zum Durchsuchen wählen:", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    itemsIndexed(webSources) { idx, src ->
-                        CleanSourceCard(
-                            rank = idx + 1,
-                            source = src,
-                            actionHint = if (query.isNotBlank()) "🔍 „$query“ suchen" else "Öffnen & suchen",
-                            onClick = { openSource(src, initialSearch = query) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Serien- oder Filmtitel eingeben...", color = Color(0xFF64748B)) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFFE50914)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { runAddonSearch() }),
+                        modifier = Modifier.weight(1f).focusRequester(searchFocus),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedContainerColor = Color(0xFF121826),
+                            unfocusedContainerColor = Color(0xFF121826),
+                            focusedBorderColor = Color(0xFFE50914),
+                            unfocusedBorderColor = Color(0xFF334155)
                         )
+                    )
+                    FocusButton(Icons.Default.Search, "Suchen", accent = true) { runAddonSearch() }
+                }
+            }
+
+            if (searching) {
+                item { CircularProgressIndicator(color = Color(0xFFE50914)) }
+            } else if (addonResults.isNotEmpty()) {
+                item {
+                    Column {
+                        Text("🎬 Addon-Treffer (${addonResults.size})", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            items(addonResults) { item ->
+                                CatalogPosterCard(item) { onOpenCatalogItem(item) }
+                            }
+                        }
                     }
                 }
             }
 
             item {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text("🌐 Oder beliebige Website / direkten 4K-Stream öffnen:", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Column {
+                    Text("🌐 Direkt auf deiner Streaming-Website suchen:", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        itemsIndexed(webSources) { idx, src ->
+                            CleanSourceCard(
+                                rank = idx + 1,
+                                source = src,
+                                actionHint = if (query.isNotBlank()) "🔍 „$query“ suchen" else "Öffnen & suchen"
+                            ) { openSource(src, initialSearch = query) }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Text("🔗 Beliebige URL oder direkten 4K-Stream öffnen:", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -602,55 +679,117 @@ class MainActivity : ComponentActivity() {
                             unfocusedBorderColor = Color(0xFF334155)
                         )
                     )
-                    FocusButton(
-                        icon = Icons.Default.Language,
-                        label = "Öffnen",
-                        accent = true,
-                        onClick = {
-                            if (directUrl.isNotBlank()) {
-                                val normalized = BetterFlixRepository.normalizeUrl(directUrl)
-                                if (BetterFlixRepository.looksLikeDirectStream(normalized)) {
-                                    PlayerActivity.start(this@MainActivity, normalized, "Direkt-Stream")
-                                } else {
-                                    BrowserActivity.start(this@MainActivity, normalized)
-                                }
+                    FocusButton(Icons.Default.Language, "Öffnen", accent = true) {
+                        if (directUrl.isNotBlank()) {
+                            val normalized = BetterFlixRepository.normalizeUrl(directUrl)
+                            if (BetterFlixRepository.looksLikeDirectStream(normalized)) {
+                                PlayerActivity.start(this@MainActivity, normalized, "Direkt-Stream")
+                            } else {
+                                BrowserActivity.start(this@MainActivity, normalized)
                             }
                         }
-                    )
+                    }
                 }
             }
         }
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
-    private fun QrSyncTabView(isCompact: Boolean, serverUrl: String) {
-        val qrBitmap = remember(serverUrl) {
-            if (serverUrl.isNotBlank()) QrCodeGenerator.generate(serverUrl, 440) else null
-        }
-        val hPad = if (isCompact) 20.dp else 44.dp
+    private fun LibraryTabView(
+        isCompact: Boolean,
+        library: List<LibraryItem>,
+        recent: List<StreamingSource>,
+        onOpenCatalogItem: (CatalogItem) -> Unit
+    ) {
+        var filter by remember { mutableStateOf<LibraryStatus?>(null) }
+        val hPad = if (isCompact) 18.dp else 34.dp
+        val filtered = if (filter == null) library else library.filter { it.status == filter }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = hPad, vertical = 28.dp),
-            contentAlignment = Alignment.Center
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = hPad, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            if (isCompact) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(18.dp)
-                ) {
-                    QrBox(qrBitmap)
-                    QrInstructions(serverUrl)
+            item {
+                Text("📚 Meine Bibliothek & Merkliste", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(10.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FocusButton(Icons.Default.Bookmarks, "Alle (${library.size})", accent = filter == null) { filter = null }
+                    LibraryStatus.entries.forEach { st ->
+                        val cnt = library.count { it.status == st }
+                        FocusButton(Icons.Default.Bookmark, "${st.label} ($cnt)", accent = filter == st) { filter = st }
+                    }
+                }
+            }
+
+            if (filtered.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF121826))
+                            .border(1.dp, Color(0xFF243047), RoundedCornerShape(14.dp))
+                            .padding(20.dp)
+                    ) {
+                        Text(
+                            text = "Noch keine Einträge in dieser Kategorie. Nutze „❤️ Merken“ auf jeder Serien-/Film-Detailseite oder im Browser!",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 14.sp
+                        )
+                    }
                 }
             } else {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(36.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    QrBox(qrBitmap)
-                    Column(modifier = Modifier.weight(1f)) {
-                        QrInstructions(serverUrl)
+                items(filtered, key = { it.id }) { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF131B2C))
+                            .border(1.dp, Color(0xFF26334D), RoundedCornerShape(14.dp))
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(item.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${item.status.label} • ${item.url.ifBlank { item.mediaId }}", color = Color(0xFF94A3B8), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        FocusButton(Icons.Default.PlayArrow, "Öffnen", accent = true) {
+                            if (item.mediaId.isNotBlank() && item.addonId.isNotBlank()) {
+                                onOpenCatalogItem(
+                                    CatalogItem(
+                                        id = item.mediaId,
+                                        type = item.type,
+                                        title = item.title,
+                                        posterUrl = item.posterUrl,
+                                        addonId = item.addonId
+                                    )
+                                )
+                            } else if (item.isDirectStream) {
+                                PlayerActivity.start(this@MainActivity, item.url, item.title)
+                            } else {
+                                BrowserActivity.start(this@MainActivity, item.url, item.title)
+                            }
+                        }
+                        FocusButton(Icons.Default.Bookmark, "Status") {
+                            val list = LibraryStatus.entries
+                            val next = list[(list.indexOf(item.status) + 1) % list.size]
+                            app.repository.updateLibraryStatus(item.id, next)
+                        }
+                        MiniBtn(Icons.Default.Delete) { app.repository.removeLibraryItem(item.id) }
+                    }
+                }
+            }
+
+            if (recent.isNotEmpty()) {
+                item {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("🕒 Verlauf (${recent.size})", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(recent) { r -> CleanHistoryCard(r) { openSource(r) } }
                     }
                 }
             }
@@ -658,46 +797,265 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun QrBox(qrBitmap: android.graphics.Bitmap?) {
-        if (qrBitmap != null) {
-            Box(
-                modifier = Modifier
-                    .size(250.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color.White)
-                    .padding(12.dp)
-            ) {
-                Image(bitmap = qrBitmap.asImageBitmap(), contentDescription = "QR Code", modifier = Modifier.fillMaxSize())
+    private fun ExtensionsAndQrTabView(
+        isCompact: Boolean,
+        addons: List<InstalledAddon>,
+        serverUrl: String
+    ) {
+        var manifestInput by remember { mutableStateOf("") }
+        var installMsg by remember { mutableStateOf("") }
+        val scope = rememberCoroutineScope()
+        val hPad = if (isCompact) 18.dp else 34.dp
+        val qrBitmap = remember(serverUrl) {
+            if (serverUrl.isNotBlank()) QrCodeGenerator.generate(serverUrl, 380) else null
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = hPad, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
+            // QR Phone Companion Section
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xFF121826))
+                        .border(1.dp, Color(0xFF2B3852), RoundedCornerShape(18.dp))
+                        .padding(20.dp)
+                ) {
+                    if (isCompact) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            if (qrBitmap != null) QrImageBox(qrBitmap, 180)
+                            QrTextBlock(serverUrl)
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (qrBitmap != null) QrImageBox(qrBitmap, 190)
+                            Column(modifier = Modifier.weight(1f)) { QrTextBlock(serverUrl) }
+                        }
+                    }
+                }
+            }
+
+            // Install Stremio / HTTP Addon directly
+            item {
+                Text("🧩 Stremio / HTTP-Addon hinzufügen (manifest.json)", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = manifestInput,
+                        onValueChange = { manifestInput = it },
+                        placeholder = { Text("https://.../manifest.json", color = Color(0xFF64748B)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedContainerColor = Color(0xFF121826),
+                            unfocusedContainerColor = Color(0xFF121826),
+                            focusedBorderColor = Color(0xFFE50914),
+                            unfocusedBorderColor = Color(0xFF334155)
+                        )
+                    )
+                    FocusButton(Icons.Default.Add, "Installieren", accent = true) {
+                        if (manifestInput.isNotBlank()) {
+                            scope.launch {
+                                installMsg = "Lade manifest.json..."
+                                val addon = StremioAddonClient.fetchAddonManifest(manifestInput)
+                                if (addon != null) {
+                                    app.repository.addOrUpdateAddon(addon)
+                                    manifestInput = ""
+                                    installMsg = "✅ „${addon.name}“ installiert!"
+                                } else {
+                                    installMsg = "❌ Konnte manifest.json nicht laden."
+                                }
+                            }
+                        }
+                    }
+                }
+                if (installMsg.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(installMsg, color = Color(0xFF38BDF8), fontSize = 13.sp)
+                }
+            }
+
+            // Installed Addons List
+            item {
+                Text("Installierte Erweiterungen (${addons.size})", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            }
+            items(addons, key = { it.id }) { addon ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF141C2D))
+                        .border(1.dp, Color(0xFF243047), RoundedCornerShape(12.dp))
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(addon.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(addon.description.ifBlank { addon.manifestUrl }, color = Color(0xFF94A3B8), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    FocusButton(
+                        icon = Icons.Default.Extension,
+                        label = if (addon.enabled) "Aktiv" else "Aus",
+                        accent = addon.enabled
+                    ) { app.repository.toggleAddonEnabled(addon.id) }
+                    if (!addon.isBuiltIn) {
+                        MiniBtn(Icons.Default.Delete) { app.repository.removeAddon(addon.id) }
+                    }
+                }
             }
         }
     }
 
     @Composable
-    private fun QrInstructions(serverUrl: String) {
-        Text("📱 Quellen per Handy hinzufügen", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Spacer(modifier = Modifier.height(10.dp))
-        Text(
-            text = "1. Verbinde dein Handy mit demselben WLAN.\n" +
-                "2. Scanne den QR-Code mit der Smartphone-Kamera.\n" +
-                "3. Füge bequem Streaming-Websites, direkte 4K/Atmos-Streams oder Untertitel (.srt/.vtt) hinzu — sie erscheinen sofort auf der Startseite!",
-            color = Color(0xFFCBD5E1),
-            fontSize = 15.sp,
-            lineHeight = 22.sp
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF121826))
-                .border(1.5.dp, Color(0xFF38BDF8), RoundedCornerShape(12.dp))
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+    private fun MediaDetailScreen(
+        item: CatalogItem,
+        addons: List<InstalledAddon>,
+        settings: AppSettings,
+        isCompact: Boolean,
+        onBack: () -> Unit
+    ) {
+        var meta by remember(item) { mutableStateOf(item) }
+        var episodes by remember(item) { mutableStateOf<List<AddonEpisode>>(emptyList()) }
+        var selectedEpisode by remember(item) { mutableStateOf<AddonEpisode?>(null) }
+        var streams by remember(item) { mutableStateOf<List<AddonStreamOption>>(emptyList()) }
+        var loading by remember(item) { mutableStateOf(true) }
+        var inLibrary by remember(item) { mutableStateOf(app.repository.isInLibrary("", item.id)) }
+        val hPad = if (isCompact) 18.dp else 36.dp
+
+        LaunchedEffect(item) {
+            loading = true
+            val (enriched, eps) = StremioAddonClient.fetchMetaAndEpisodes(item)
+            meta = enriched
+            episodes = eps
+            val targetId = eps.firstOrNull()?.id ?: item.id
+            selectedEpisode = eps.firstOrNull()
+            streams = StremioAddonClient.fetchStreams(addons, item.type, targetId, settings.preferredAudioLang)
+            loading = false
+        }
+
+        LaunchedEffect(selectedEpisode) {
+            val ep = selectedEpisode ?: return@LaunchedEffect
+            loading = true
+            streams = StremioAddonClient.fetchStreams(addons, item.type, ep.id, settings.preferredAudioLang)
+            loading = false
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = hPad, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            Text(
-                text = serverUrl.ifBlank { "Kein WLAN erkannt" },
-                color = Color(0xFF38BDF8),
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold
-            )
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FocusButton(Icons.AutoMirrored.Filled.ArrowBack, "Zurück") { onBack() }
+                    FocusButton(
+                        icon = if (inLibrary) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                        label = if (inLibrary) "In Bibliothek ✓" else "Merken",
+                        accent = inLibrary
+                    ) {
+                        inLibrary = app.repository.toggleLibraryItem(
+                            title = meta.title,
+                            url = "",
+                            posterUrl = meta.posterUrl,
+                            type = meta.type,
+                            addonId = meta.addonId,
+                            mediaId = meta.id
+                        )
+                    }
+                }
+            }
+
+            item {
+                Text(meta.title, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black)
+                if (meta.year.isNotBlank() || meta.rating.isNotBlank()) {
+                    Text("${meta.year}  •  ${meta.rating}", color = Color(0xFF38BDF8), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+                if (meta.description.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(meta.description, color = Color(0xFFCBD5E1), fontSize = 14.sp, lineHeight = 20.sp)
+                }
+            }
+
+            if (episodes.isNotEmpty()) {
+                item {
+                    Text("📺 Folgen (${episodes.size})", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(episodes) { ep ->
+                            val isSel = selectedEpisode?.id == ep.id
+                            FocusButton(
+                                icon = Icons.Default.PlayArrow,
+                                label = ep.title,
+                                accent = isSel
+                            ) { selectedEpisode = ep }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Text("▶ Verfügbare 4K / Dolby Atmos Quellen (${streams.size})", color = Color(0xFF4ADE80), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            }
+
+            if (loading) {
+                item { CircularProgressIndicator(color = Color(0xFFE50914)) }
+            } else if (streams.isEmpty()) {
+                item {
+                    Text("Keine direkten Streams von aktiven Addons gefunden.", color = Color(0xFF94A3B8), fontSize = 14.sp)
+                }
+            } else {
+                items(streams) { st ->
+                    val nextEp = selectedEpisode?.let { cur ->
+                        val idx = episodes.indexOfFirst { it.id == cur.id }
+                        episodes.getOrNull(idx + 1)
+                    }
+                    val playTitle = selectedEpisode?.let { "${meta.title} — ${it.title}" } ?: meta.title
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF142820))
+                            .border(1.5.dp, Color(0xFF22C55E), RoundedCornerShape(14.dp))
+                            .focusable()
+                            .clickable {
+                                PlayerActivity.start(
+                                    context = this@MainActivity,
+                                    streamUrl = st.url,
+                                    title = playTitle,
+                                    mimeType = st.mimeType,
+                                    headers = st.headers,
+                                    subtitleUrls = st.subtitles.map { it.url },
+                                    alternativeStreamUrls = streams.map { it.url },
+                                    alternativeStreamLabels = streams.map { "${it.qualityLabel} • ${it.title}" },
+                                    alternativeStreamMimes = streams.map { it.mimeType },
+                                    resumePositionMs = app.repository.findResumePosition(st.url),
+                                    nextEpisodeTitle = nextEp?.title
+                                )
+                            }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(st.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text("${st.qualityLabel} • ${st.addonName}", color = Color(0xFFBBF7D0), fontSize = 12.sp)
+                        }
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                }
+            }
         }
     }
 
@@ -708,7 +1066,7 @@ class MainActivity : ComponentActivity() {
         sources: List<StreamingSource>,
         uBlockStatus: String
     ) {
-        val hPad = if (isCompact) 18.dp else 36.dp
+        val hPad = if (isCompact) 18.dp else 34.dp
         val update: ((AppSettings) -> AppSettings) -> Unit = { transform ->
             app.repository.updateSettings(transform)
             app.geckoManager.syncConfigToExtension()
@@ -719,95 +1077,101 @@ class MainActivity : ComponentActivity() {
             contentPadding = PaddingValues(horizontal = hPad, vertical = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            item { Text("⚙️ Audio, Dolby Atmos & Video", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
             item {
-                Text("⚙️ Player, Audio, Untertitel & Adblock", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(6.dp))
-            }
-            item {
-                SettingRow(
-                    title = "Bevorzugte Audio-Sprache (1. Wahl)",
-                    value = LanguageOptions.labelFor(settings.preferredAudioLang)
-                ) {
+                SettingRow("Bevorzugte Audio-Sprache (1. Wahl)", LanguageOptions.labelFor(settings.preferredAudioLang)) {
                     val list = LanguageOptions.audioLanguages.map { it.first }
-                    val next = list[(list.indexOf(settings.preferredAudioLang) + 1) % list.size]
-                    update { it.copy(preferredAudioLang = next) }
+                    update { it.copy(preferredAudioLang = list[(list.indexOf(settings.preferredAudioLang) + 1) % list.size]) }
                 }
             }
             item {
-                SettingRow(
-                    title = "Fallback Audio-Sprache (2. Wahl)",
-                    value = LanguageOptions.labelFor(settings.secondaryAudioLang)
-                ) {
+                SettingRow("Fallback Audio-Sprache (2. Wahl)", LanguageOptions.labelFor(settings.secondaryAudioLang)) {
                     val list = LanguageOptions.audioLanguages.map { it.first }
-                    val next = list[(list.indexOf(settings.secondaryAudioLang) + 1) % list.size]
-                    update { it.copy(secondaryAudioLang = next) }
+                    update { it.copy(secondaryAudioLang = list[(list.indexOf(settings.secondaryAudioLang) + 1) % list.size]) }
                 }
             }
             item {
-                SettingRow(
-                    title = "Bevorzugte Untertitel-Sprache",
-                    value = LanguageOptions.labelFor(settings.preferredSubtitleLang)
-                ) {
-                    val list = LanguageOptions.subtitleLanguages.map { it.first }
-                    val next = list[(list.indexOf(settings.preferredSubtitleLang) + 1) % list.size]
-                    update { it.copy(preferredSubtitleLang = next) }
-                }
-            }
-            item {
-                SettingRow(
-                    title = "Maximale Video-Auflösung",
-                    value = settings.maxQuality.label
-                ) {
+                SettingRow("Maximale Auflösung", settings.maxQuality.label) {
                     val list = VideoQualityPreference.entries
-                    val next = list[(list.indexOf(settings.maxQuality) + 1) % list.size]
-                    update { it.copy(maxQuality = next) }
+                    update { it.copy(maxQuality = list[(list.indexOf(settings.maxQuality) + 1) % list.size]) }
                 }
             }
             item {
-                SettingRow(
-                    title = "Dolby Atmos / Surround HDMI-Passthrough",
-                    value = if (settings.dolbyAtmosPassthrough) "AN (E-AC-3 JOC / AC3 / DTS)" else "AUS"
-                ) {
+                SettingRow("Dolby Atmos / Surround HDMI-Passthrough", if (settings.dolbyAtmosPassthrough) "AN (E-AC-3 JOC / AC3 / DTS)" else "AUS") {
                     update { it.copy(dolbyAtmosPassthrough = !it.dolbyAtmosPassthrough) }
                 }
             }
             item {
-                SettingRow(
-                    title = "⏭ Nächste Folge automatisch abspielen (10s Countdown)",
-                    value = if (settings.autoPlayNextEpisode) "AN" else "AUS"
-                ) {
-                    update { it.copy(autoPlayNextEpisode = !it.autoPlayNextEpisode) }
+                SettingRow("🔊 Audio-Boost (Lautstärke-Verstärker)", if (settings.audioBoostDb > 0) "+${settings.audioBoostDb} dB" else "Aus (0 dB)") {
+                    val lvls = listOf(0, 5, 10, 15)
+                    update { it.copy(audioBoostDb = lvls[(lvls.indexOf(settings.audioBoostDb) + 1) % lvls.size]) }
                 }
             }
             item {
-                SettingRow(
-                    title = "🛡️ Werbe- & Popup-Blocker (Shield + uBlock Origin)",
-                    value = if (settings.adblockEnabled) "AN (Streng)" else "AUS"
-                ) {
+                SettingRow("📐 Standard-Seitenverhältnis", settings.resizeMode.label) {
+                    val list = PlayerResizeMode.entries
+                    update { it.copy(resizeMode = list[(list.indexOf(settings.resizeMode) + 1) % list.size]) }
+                }
+            }
+            item {
+                SettingRow("⏩ Intro überspringen (Sprunglänge)", "${settings.skipIntroSeconds} Sekunden") {
+                    val opts = listOf(60, 85, 90, 120)
+                    update { it.copy(skipIntroSeconds = opts[(opts.indexOf(settings.skipIntroSeconds) + 1) % opts.size]) }
+                }
+            }
+            item {
+                SettingRow("⏭ Nächste Folge automatisch abspielen", if (settings.autoPlayNextEpisode) "AN (10s Countdown)" else "AUS") {
+                    update { it.copy(autoPlayNextEpisode = !it.autoPlayNextEpisode) }
+                }
+            }
+
+            item {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text("💬 Untertitel", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            }
+            item {
+                SettingRow("Bevorzugte Untertitel-Sprache", LanguageOptions.labelFor(settings.preferredSubtitleLang)) {
+                    val list = LanguageOptions.subtitleLanguages.map { it.first }
+                    update { it.copy(preferredSubtitleLang = list[(list.indexOf(settings.preferredSubtitleLang) + 1) % list.size]) }
+                }
+            }
+            item {
+                SettingRow("Untertitel-Stil", settings.subtitleTheme.label) {
+                    val list = SubtitleTheme.entries
+                    update { it.copy(subtitleTheme = list[(list.indexOf(settings.subtitleTheme) + 1) % list.size]) }
+                }
+            }
+            item {
+                SettingRow("Untertitel-Größe", "${(settings.subtitleScale * 100).toInt()}%") {
+                    val scales = listOf(0.9f, 1.15f, 1.4f, 1.7f)
+                    val idx = scales.indexOfFirst { kotlin.math.abs(it - settings.subtitleScale) < 0.08f }
+                    update { it.copy(subtitleScale = scales[(idx + 1) % scales.size]) }
+                }
+            }
+
+            item {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text("🛡️ Adblocker & Browser", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            }
+            item {
+                SettingRow("Werbe- & Popup-Blocker (Shield + uBlock)", if (settings.adblockEnabled) "AN" else "AUS") {
                     update { it.copy(adblockEnabled = !it.adblockEnabled, blockPopups = !it.adblockEnabled) }
                 }
             }
             item {
-                SettingRow(
-                    title = "🛡️ uBlock Origin Status (automatisch aktiviert)",
-                    value = uBlockStatus.ifBlank { if (settings.uBlockInstalled) "Aktiv • Neu prüfen" else "Jetzt installieren" }
-                ) {
+                SettingRow("uBlock Origin (Firefox-Addon)", uBlockStatus.ifBlank { if (settings.uBlockInstalled) "Aktiv • Neu prüfen" else "Jetzt installieren" }) {
                     app.geckoManager.installUBlockOrigin()
                 }
             }
             item {
-                SettingRow(
-                    title = "Erkannte Video-Streams automatisch im 4K-Player starten",
-                    value = if (settings.autoLaunchNativePlayer) "AN" else "AUS"
-                ) {
+                SettingRow("Erkannte Streams automatisch im 4K-Player starten", if (settings.autoLaunchNativePlayer) "AN" else "AUS") {
                     update { it.copy(autoLaunchNativePlayer = !it.autoLaunchNativePlayer) }
                 }
             }
 
-            // Source Priority & Delete Management cleanly isolated inside Settings
             item {
-                Spacer(modifier = Modifier.height(14.dp))
-                Text("📋 Gespeicherte Quellen verwalten & sortieren", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(10.dp))
+                Text("📋 Gespeicherte Websites verwalten", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
             }
             itemsIndexed(sources, key = { _, s -> s.id }) { idx, src ->
                 Row(
@@ -833,164 +1197,128 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ContinueWatchingTile(
-        item: WatchProgress,
-        modifier: Modifier = Modifier,
-        onResume: () -> Unit,
-        onNextEpisode: () -> Unit
-    ) {
-        var focused by remember { mutableStateOf(false) }
-        val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "cwTile")
-
-        Column(
-            modifier = Modifier.width(310.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+    private fun QrImageBox(qrBitmap: android.graphics.Bitmap, sizeDp: Int) {
+        Box(
+            modifier = Modifier
+                .size(sizeDp.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.White)
+                .padding(8.dp)
         ) {
-            // Single clean focusable main card -> OK immediately resumes playback!
-            Column(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .graphicsLayer { scaleX = scale; scaleY = scale }
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (focused) Color(0xFF1F293B) else Color(0xFF121826))
-                    .border(
-                        width = if (focused) 2.5.dp else 1.dp,
-                        color = if (focused) Color(0xFFE50914) else Color(0xFF2B3852),
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                    .onFocusChanged { focused = it.isFocused }
-                    .focusable()
-                    .clickable(onClick = onResume)
-                    .padding(16.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFFE50914))
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = item.episodeTag.ifBlank { "Film" },
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Text(
-                        text = if (item.remainingMinutes > 0) "${item.remainingMinutes} min übrig" else "Weiter",
-                        color = Color(0xFFCBD5E1),
-                        fontSize = 12.sp
-                    )
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = item.seriesTitle.ifBlank { item.title },
-                    color = Color.White,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "▶ OK zum Weiterschauen",
-                    color = if (focused) Color(0xFFFF8A8A) else Color(0xFF94A3B8),
-                    fontSize = 12.sp
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(Color(0xFF2A364F))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(item.progressFraction.coerceAtLeast(0.05f))
-                            .height(6.dp)
-                            .background(Color(0xFFE50914))
-                    )
-                }
-            }
+            Image(bitmap = qrBitmap.asImageBitmap(), contentDescription = "QR Code", modifier = Modifier.fillMaxSize())
+        }
+    }
 
-            if (item.hasNextEpisodeAction) {
-                FocusButton(
-                    icon = Icons.Default.SkipNext,
-                    label = "Nächste Folge starten",
-                    accent = false,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onNextEpisode
+    @Composable
+    private fun QrTextBlock(serverUrl: String) {
+        Text("📱 QR-Sync vom Smartphone", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "Scanne den QR-Code im selben WLAN, um bequem Websites, Stremio-Addons (manifest.json), direkte 4K/Atmos-Streams oder Untertitel hinzuzufügen.",
+            color = Color(0xFFCBD5E1),
+            fontSize = 13.sp,
+            lineHeight = 19.sp
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF0A0F1A))
+                .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Text(serverUrl.ifBlank { "Kein WLAN erkannt" }, color = Color(0xFF38BDF8), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+
+    @Composable
+    private fun CatalogPosterCard(item: CatalogItem, onClick: () -> Unit) {
+        var focused by remember { mutableStateOf(false) }
+        val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "catCard")
+        Column(
+            modifier = Modifier
+                .width(210.dp)
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (focused) Color(0xFFE50914) else Color(0xFF121826))
+                .border(if (focused) 2.5.dp else 1.dp, if (focused) Color.White else Color(0xFF26334D), RoundedCornerShape(14.dp))
+                .onFocusChanged { focused = it.isFocused }
+                .focusable()
+                .clickable(onClick = onClick)
+        ) {
+            RemotePosterImage(
+                url = item.posterUrl,
+                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 10f)
+            )
+            Column(modifier = Modifier.padding(12.dp)) {
+                Text(item.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = listOf(item.type.uppercase(), item.year, item.rating).filter { it.isNotBlank() }.joinToString(" • "),
+                    color = if (focused) Color(0xFFFFE4E6) else Color(0xFF94A3B8),
+                    fontSize = 11.sp
                 )
             }
         }
     }
 
     @Composable
-    private fun CleanSourceCard(
-        rank: Int,
-        source: StreamingSource,
-        actionHint: String = "",
-        modifier: Modifier = Modifier,
-        onClick: () -> Unit
-    ) {
+    private fun ContinueWatchingTile(item: WatchProgress, onResume: () -> Unit, onNextEpisode: () -> Unit) {
+        var focused by remember { mutableStateOf(false) }
+        val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "cwTile")
+        Column(modifier = Modifier.width(290.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { scaleX = scale; scaleY = scale }
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(if (focused) Color(0xFF1F293B) else Color(0xFF121826))
+                    .border(if (focused) 2.5.dp else 1.dp, if (focused) Color(0xFFE50914) else Color(0xFF2B3852), RoundedCornerShape(15.dp))
+                    .onFocusChanged { focused = it.isFocused }
+                    .focusable()
+                    .clickable(onClick = onResume)
+                    .padding(15.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(item.episodeTag.ifBlank { "FILM" }, color = Color(0xFFE50914), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(if (item.remainingMinutes > 0) "${item.remainingMinutes} min übrig" else "Weiter", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(item.seriesTitle.ifBlank { item.title }, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFF2A364F))) {
+                    Box(modifier = Modifier.fillMaxWidth(item.progressFraction.coerceAtLeast(0.05f)).height(5.dp).background(Color(0xFFE50914)))
+                }
+            }
+            if (item.hasNextEpisodeAction) {
+                FocusButton(Icons.Default.SkipNext, "Nächste Folge", modifier = Modifier.fillMaxWidth(), onClick = onNextEpisode)
+            }
+        }
+    }
+
+    @Composable
+    private fun CleanSourceCard(rank: Int, source: StreamingSource, actionHint: String = "", onClick: () -> Unit) {
         var focused by remember { mutableStateOf(false) }
         val scale by animateFloatAsState(if (focused) 1.06f else 1f, label = "srcCard")
         Column(
-            modifier = modifier
-                .width(260.dp)
+            modifier = Modifier
+                .width(250.dp)
                 .graphicsLayer { scaleX = scale; scaleY = scale }
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(15.dp))
                 .background(if (focused) Color(0xFFE50914) else Color(0xFF121826))
-                .border(
-                    width = if (focused) 2.5.dp else 1.dp,
-                    color = if (focused) Color.White else Color(0xFF26334D),
-                    shape = RoundedCornerShape(16.dp)
-                )
+                .border(if (focused) 2.5.dp else 1.dp, if (focused) Color.White else Color(0xFF26334D), RoundedCornerShape(15.dp))
                 .onFocusChanged { focused = it.isFocused }
                 .focusable()
                 .clickable(onClick = onClick)
-                .padding(18.dp)
+                .padding(16.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "#$rank • ${source.category}",
-                    color = if (focused) Color(0xFFFFE4E6) else Color(0xFF38BDF8),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Icon(
-                    imageVector = if (source.isDirectStream) Icons.Default.PlayArrow else Icons.Default.Language,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("#$rank • ${source.category}", color = if (focused) Color(0xFFFFE4E6) else Color(0xFF38BDF8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Icon(if (source.isDirectStream) Icons.Default.PlayArrow else Icons.Default.Language, null, tint = Color.White, modifier = Modifier.size(17.dp))
             }
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = source.name,
-                color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(source.name, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = actionHint.ifBlank { source.url.substringAfter("://") },
-                color = if (focused) Color.White else Color(0xFF94A3B8),
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Text(actionHint.ifBlank { source.url.substringAfter("://") }, color = if (focused) Color.White else Color(0xFF94A3B8), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 
@@ -1000,15 +1328,11 @@ class MainActivity : ComponentActivity() {
         val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "histCard")
         Column(
             modifier = Modifier
-                .width(220.dp)
+                .width(210.dp)
                 .graphicsLayer { scaleX = scale; scaleY = scale }
                 .clip(RoundedCornerShape(12.dp))
                 .background(if (focused) Color(0xFFE50914) else Color(0xFF121826))
-                .border(
-                    width = if (focused) 2.dp else 1.dp,
-                    color = if (focused) Color.White else Color(0xFF243047),
-                    shape = RoundedCornerShape(12.dp)
-                )
+                .border(if (focused) 2.dp else 1.dp, if (focused) Color.White else Color(0xFF243047), RoundedCornerShape(12.dp))
                 .onFocusChanged { focused = it.isFocused }
                 .focusable()
                 .clickable(onClick = onClick)
@@ -1034,30 +1358,16 @@ class MainActivity : ComponentActivity() {
                 .graphicsLayer { scaleX = scale; scaleY = scale }
                 .clip(RoundedCornerShape(12.dp))
                 .background(bg)
-                .border(
-                    width = if (focused) 2.dp else if (selected) 1.dp else 0.dp,
-                    color = if (focused) Color.White else if (selected) Color(0xFFE50914) else Color.Transparent,
-                    shape = RoundedCornerShape(12.dp)
-                )
+                .border(if (focused) 2.dp else if (selected) 1.dp else 0.dp, if (focused) Color.White else if (selected) Color(0xFFE50914) else Color.Transparent, RoundedCornerShape(12.dp))
                 .onFocusChanged { focused = it.isFocused }
                 .focusable()
                 .clickable(onClick = onClick)
-                .padding(vertical = 12.dp),
+                .padding(vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Icon(
-                imageVector = tab.icon,
-                contentDescription = tab.label,
-                tint = if (focused || selected) Color.White else Color(0xFF94A3B8),
-                modifier = Modifier.size(22.dp)
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = tab.label,
-                color = if (focused || selected) Color.White else Color(0xFF94A3B8),
-                fontSize = 11.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-            )
+            Icon(tab.icon, tab.label, tint = if (focused || selected) Color.White else Color(0xFF94A3B8), modifier = Modifier.size(21.dp))
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(tab.label, color = if (focused || selected) Color.White else Color(0xFF94A3B8), fontSize = 10.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
         }
     }
 
@@ -1068,22 +1378,16 @@ class MainActivity : ComponentActivity() {
                 .clip(RoundedCornerShape(10.dp))
                 .background(if (selected) Color(0xFF1E293B) else Color.Transparent)
                 .clickable(onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Icon(tab.icon, contentDescription = tab.label, tint = if (selected) Color(0xFFE50914) else Color(0xFF94A3B8), modifier = Modifier.size(22.dp))
-            Text(tab.label, color = if (selected) Color.White else Color(0xFF94A3B8), fontSize = 11.sp)
+            Icon(tab.icon, tab.label, tint = if (selected) Color(0xFFE50914) else Color(0xFF94A3B8), modifier = Modifier.size(20.dp))
+            Text(tab.label, color = if (selected) Color.White else Color(0xFF94A3B8), fontSize = 10.sp)
         }
     }
 
     @Composable
-    private fun FocusButton(
-        icon: ImageVector,
-        label: String,
-        accent: Boolean = false,
-        modifier: Modifier = Modifier,
-        onClick: () -> Unit
-    ) {
+    private fun FocusButton(icon: ImageVector, label: String, accent: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
         var focused by remember { mutableStateOf(false) }
         val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "focusBtn")
         val bg = when {
@@ -1096,21 +1400,17 @@ class MainActivity : ComponentActivity() {
                 .graphicsLayer { scaleX = scale; scaleY = scale }
                 .clip(RoundedCornerShape(11.dp))
                 .background(bg)
-                .border(
-                    width = if (focused) 2.dp else 1.dp,
-                    color = if (focused) Color.White else Color(0xFF334155),
-                    shape = RoundedCornerShape(11.dp)
-                )
+                .border(if (focused) 2.dp else 1.dp, if (focused) Color.White else Color(0xFF334155), RoundedCornerShape(11.dp))
                 .onFocusChanged { focused = it.isFocused }
                 .focusable()
                 .clickable(onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 13.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(7.dp))
-            Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Icon(icon, null, tint = Color.White, modifier = Modifier.size(17.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
     }
 
@@ -1124,11 +1424,7 @@ class MainActivity : ComponentActivity() {
                 .graphicsLayer { scaleX = scale; scaleY = scale }
                 .clip(RoundedCornerShape(12.dp))
                 .background(if (focused) Color(0xFFE50914) else Color(0xFF1A2234))
-                .border(
-                    width = if (focused) 2.dp else 1.dp,
-                    color = if (focused) Color.White else Color(0xFF334155),
-                    shape = RoundedCornerShape(12.dp)
-                )
+                .border(if (focused) 2.dp else 1.dp, if (focused) Color.White else Color(0xFF334155), RoundedCornerShape(12.dp))
                 .onFocusChanged { focused = it.isFocused }
                 .focusable()
                 .clickable(onClick = onClick)
@@ -1154,7 +1450,7 @@ class MainActivity : ComponentActivity() {
                 .clickable(onClick = onClick)
                 .padding(7.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+            Icon(icon, null, tint = Color.White, modifier = Modifier.size(16.dp))
         }
     }
 }

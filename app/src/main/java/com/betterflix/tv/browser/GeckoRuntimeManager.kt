@@ -5,9 +5,13 @@ import android.util.Log
 import com.betterflix.tv.data.BetterFlixRepository
 import com.betterflix.tv.data.DetectedStream
 import com.betterflix.tv.data.DetectedSubtitle
+import com.betterflix.tv.data.WebEpisodeItem
+import com.betterflix.tv.data.WebSearchItem
+import com.betterflix.tv.data.WebServerOption
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoResult
@@ -21,6 +25,7 @@ class GeckoRuntimeManager(
 ) {
     private var runtimeInstance: GeckoRuntime? = null
     private var nativePort: WebExtension.Port? = null
+    private var uBlockAutoInstallAttempted = false
 
     private val _detectedStreams = MutableStateFlow<List<DetectedStream>>(emptyList())
     val detectedStreams: StateFlow<List<DetectedStream>> = _detectedStreams.asStateFlow()
@@ -31,10 +36,19 @@ class GeckoRuntimeManager(
     private val _detectedNextEpisode = MutableStateFlow<Pair<String, String>?>(null)
     val detectedNextEpisode: StateFlow<Pair<String, String>?> = _detectedNextEpisode.asStateFlow()
 
+    private val _pageCards = MutableStateFlow<List<WebSearchItem>>(emptyList())
+    val pageCards: StateFlow<List<WebSearchItem>> = _pageCards.asStateFlow()
+
+    private val _pageEpisodes = MutableStateFlow<List<WebEpisodeItem>>(emptyList())
+    val pageEpisodes: StateFlow<List<WebEpisodeItem>> = _pageEpisodes.asStateFlow()
+
+    private val _pageServers = MutableStateFlow<List<WebServerOption>>(emptyList())
+    val pageServers: StateFlow<List<WebServerOption>> = _pageServers.asStateFlow()
+
     private val _blockedAdsCount = MutableStateFlow(0)
     val blockedAdsCount: StateFlow<Int> = _blockedAdsCount.asStateFlow()
 
-    private val _uBlockStatus = MutableStateFlow<String>("")
+    private val _uBlockStatus = MutableStateFlow("")
     val uBlockStatus: StateFlow<String> = _uBlockStatus.asStateFlow()
 
     @Synchronized
@@ -66,7 +80,36 @@ class GeckoRuntimeManager(
         val rt = GeckoRuntime.create(appContext, runtimeSettings)
         runtimeInstance = rt
         installBuiltInShield(rt)
+        ensureUBlockOriginActive(rt)
         return rt
+    }
+
+    /**
+     * Automatically checks whether uBlock Origin is installed in GeckoView; if not (and adblock is enabled),
+     * installs Mozilla's official uBlock Origin XPI automatically in the background so ads are blocked immediately.
+     */
+    private fun ensureUBlockOriginActive(runtime: GeckoRuntime) {
+        if (uBlockAutoInstallAttempted) return
+        uBlockAutoInstallAttempted = true
+        if (!repository.settings.value.adblockEnabled) return
+
+        runtime.webExtensionController.list().accept(
+            { list ->
+                val alreadyInstalled = list?.any {
+                    it.id.contains("uBlock", ignoreCase = true) ||
+                        it.metaData.name?.contains("uBlock", ignoreCase = true) == true
+                } == true
+                if (alreadyInstalled) {
+                    repository.updateSettings { it.copy(uBlockInstalled = true) }
+                    _uBlockStatus.value = "uBlock Origin aktiv"
+                } else {
+                    installUBlockOrigin()
+                }
+            },
+            {
+                installUBlockOrigin()
+            }
+        )
     }
 
     private fun installBuiltInShield(runtime: GeckoRuntime) {
@@ -163,6 +206,7 @@ class GeckoRuntimeManager(
                     )
                 }
             }
+
             "next_episode_detected" -> {
                 val url = json.optString("url")
                 if (url.isNotBlank()) {
@@ -170,15 +214,79 @@ class GeckoRuntimeManager(
                     _detectedNextEpisode.value = url to label
                 }
             }
+
+            "page_catalog" -> {
+                parsePageCatalog(json)
+            }
         }
+    }
+
+    private fun parsePageCatalog(json: JSONObject) {
+        val cardsArr = json.optJSONArray("cards") ?: JSONArray()
+        val cards = mutableListOf<WebSearchItem>()
+        for (i in 0 until cardsArr.length()) {
+            val obj = cardsArr.optJSONObject(i) ?: continue
+            val url = obj.optString("url")
+            val title = obj.optString("title")
+            if (url.isNotBlank() && title.isNotBlank()) {
+                cards.add(
+                    WebSearchItem(
+                        title = title,
+                        url = url,
+                        imageUrl = obj.optString("imageUrl", ""),
+                        subtitle = obj.optString("subtitle", "")
+                    )
+                )
+            }
+        }
+        _pageCards.value = cards
+
+        val epArr = json.optJSONArray("episodes") ?: JSONArray()
+        val episodes = mutableListOf<WebEpisodeItem>()
+        for (i in 0 until epArr.length()) {
+            val obj = epArr.optJSONObject(i) ?: continue
+            val url = obj.optString("url")
+            val label = obj.optString("label")
+            if (url.isNotBlank() && label.isNotBlank()) {
+                episodes.add(
+                    WebEpisodeItem(
+                        label = label,
+                        url = url,
+                        season = if (obj.has("season") && !obj.isNull("season")) obj.optInt("season") else null,
+                        episode = if (obj.has("episode") && !obj.isNull("episode")) obj.optInt("episode") else null,
+                        isActive = obj.optBoolean("isActive", false)
+                    )
+                )
+            }
+        }
+        _pageEpisodes.value = episodes
+
+        val srvArr = json.optJSONArray("servers") ?: JSONArray()
+        val servers = mutableListOf<WebServerOption>()
+        for (i in 0 until srvArr.length()) {
+            val obj = srvArr.optJSONObject(i) ?: continue
+            val id = obj.optString("id")
+            val label = obj.optString("label")
+            if (id.isNotBlank() && label.isNotBlank()) {
+                servers.add(
+                    WebServerOption(
+                        id = id,
+                        label = label,
+                        languageHint = obj.optString("languageHint", ""),
+                        targetUrl = obj.optString("targetUrl", ""),
+                        isActive = obj.optBoolean("isActive", false)
+                    )
+                )
+            }
+        }
+        _pageServers.value = servers
     }
 
     fun addDetectedStream(stream: DetectedStream) {
         val current = _detectedStreams.value.toMutableList()
         if (current.any { it.url == stream.url }) return
-        // Prioritize master HLS/DASH playlists and 4K/1080p hints at the top
         current.add(0, stream)
-        val ranked = current.sortedByDescending { scoreStream(it) }.take(20)
+        val ranked = current.sortedByDescending { scoreStream(it) }.take(24)
         _detectedStreams.value = ranked
     }
 
@@ -186,21 +294,42 @@ class GeckoRuntimeManager(
         _detectedStreams.value = emptyList()
         _detectedSubtitles.value = emptyList()
         _detectedNextEpisode.value = null
+        _pageCards.value = emptyList()
+        _pageEpisodes.value = emptyList()
+        _pageServers.value = emptyList()
         _blockedAdsCount.value = 0
-        try {
-            nativePort?.postMessage(JSONObject().put("type", "reset_page"))
-        } catch (_: Exception) {
-        }
+        postToExtension(JSONObject().put("type", "reset_page"))
+    }
+
+    fun submitSiteSearch(query: String) {
+        if (query.isBlank()) return
+        postToExtension(JSONObject().put("type", "site_search").put("query", query.trim()))
+    }
+
+    fun activateServerOption(serverId: String) {
+        postToExtension(JSONObject().put("type", "activate_server").put("serverId", serverId))
+    }
+
+    fun scanAllServers() {
+        postToExtension(JSONObject().put("type", "scan_all_servers"))
+    }
+
+    fun rescanPage() {
+        postToExtension(JSONObject().put("type", "rescan_page"))
     }
 
     fun syncConfigToExtension() {
         val s = repository.settings.value
+        postToExtension(
+            JSONObject()
+                .put("adblockEnabled", s.adblockEnabled)
+                .put("blockPopups", s.blockPopups)
+        )
+    }
+
+    private fun postToExtension(payload: JSONObject) {
         try {
-            nativePort?.postMessage(
-                JSONObject()
-                    .put("adblockEnabled", s.adblockEnabled)
-                    .put("blockPopups", s.blockPopups)
-            )
+            nativePort?.postMessage(payload)
         } catch (_: Exception) {
         }
     }
@@ -222,7 +351,7 @@ class GeckoRuntimeManager(
                     }
                 },
                 { err ->
-                    val msg = "Fehler: ${err?.message ?: "Unbekannt"}"
+                    val msg = "uBlock Hinweis: ${err?.message ?: "Offline/Fehler"}"
                     Log.e(TAG, "uBlock install failed", err)
                     _uBlockStatus.value = msg
                     onComplete(false, msg)

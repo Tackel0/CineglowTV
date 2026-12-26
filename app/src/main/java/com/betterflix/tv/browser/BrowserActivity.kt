@@ -19,11 +19,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,19 +32,26 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BookmarkAdd
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,11 +66,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,8 +80,13 @@ import androidx.lifecycle.lifecycleScope
 import com.betterflix.tv.BetterFlixApp
 import com.betterflix.tv.data.DetectedStream
 import com.betterflix.tv.data.RemoteCommand
+import com.betterflix.tv.data.WebEpisodeItem
+import com.betterflix.tv.data.WebSearchItem
+import com.betterflix.tv.data.WebServerOption
 import com.betterflix.tv.player.PlayerActivity
+import com.betterflix.tv.ui.components.RemotePosterImage
 import com.betterflix.tv.ui.theme.BetterFlixTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.AllowOrDeny
@@ -80,6 +95,16 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 
+/**
+ * Smart Fire TV & Tablet Site Hub powered by Mozilla GeckoView + uBlock Origin + BetterFlix Shield.
+ *
+ * Defaults to a clean, ad-free, remote-first native TV/Tablet UI ("TV-Modus") with:
+ * - Native Search Bar that searches directly inside the opened streaming website
+ * - Native Poster Cards Grid for search results & titles
+ * - Automatic Season/Episode picker
+ * - Automatic Streaming Source / Server Scanner ("Alle Quellen durchsuchen") + 1-click Media3 4K/Atmos playback
+ * - 1-click switch to full Web View ("Web-Modus") whenever needed
+ */
 class BrowserActivity : AppCompatActivity() {
 
     private lateinit var app: BetterFlixApp
@@ -91,10 +116,14 @@ class BrowserActivity : AppCompatActivity() {
     private val currentTitle = MutableStateFlow("")
     private val loadProgress = MutableStateFlow(0)
     private val canGoBack = MutableStateFlow(false)
-    private val isMenuOpen = MutableStateFlow(false)
-    private val isStreamPickerOpen = MutableStateFlow(false)
+    private val isTvHubMode = MutableStateFlow(true)
     private val isTouchMode = MutableStateFlow(false)
+    private val isScanningServers = MutableStateFlow(false)
+    private val searchQueryText = MutableStateFlow("")
     private val statusNotice = MutableStateFlow<String?>(null)
+
+    private var initialSearchQuery: String = ""
+    private var initialSearchSubmitted = false
     private var inHtmlFullscreen = false
     private var autoLaunchedForUrl: String? = null
 
@@ -105,6 +134,8 @@ class BrowserActivity : AppCompatActivity() {
         app = application as BetterFlixApp
         val initialUrl = intent.getStringExtra(EXTRA_URL) ?: "https://studio.blender.org/films/"
         val initialTitle = intent.getStringExtra(EXTRA_TITLE) ?: ""
+        initialSearchQuery = intent.getStringExtra(EXTRA_INITIAL_SEARCH).orEmpty().trim()
+        searchQueryText.value = initialSearchQuery
         currentUrl.value = initialUrl
         currentTitle.value = initialTitle
 
@@ -117,9 +148,10 @@ class BrowserActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(android.graphics.Color.BLACK)
+            setBackgroundColor(android.graphics.Color.parseColor("#080B12"))
         }
 
+        // GeckoView runs underneath (always live for rendering, uBlock Origin & stream sniffing)
         geckoView = GeckoView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -135,24 +167,24 @@ class BrowserActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             targetView = geckoView
-            cursorEnabled = isTvDevice
+            cursorEnabled = false // Only active in Web-Modus on Fire TV
         }
 
-        val hudCompose = ComposeView(this).apply {
+        val overlayCompose = ComposeView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             setContent {
                 BetterFlixTheme {
-                    BrowserHudOverlay()
+                    SiteHubAndBrowserOverlay()
                 }
             }
         }
 
         root.addView(geckoView)
         root.addView(cursorView)
-        root.addView(hudCompose)
+        root.addView(overlayCompose)
         setContentView(root)
 
         setupGeckoSession(initialUrl)
@@ -160,7 +192,6 @@ class BrowserActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        // On tablets/phones, automatically hide the virtual D-Pad cursor when user touches the screen
         if (ev.action == MotionEvent.ACTION_DOWN && ev.deviceId > 0) {
             if (!isTouchMode.value) {
                 isTouchMode.value = true
@@ -204,15 +235,9 @@ class BrowserActivity : AppCompatActivity() {
                 canGoBack.value = canGoBackFlag
             }
 
-            override fun onNewSession(
-                session: GeckoSession,
-                uri: String
-            ): GeckoResult<GeckoSession>? {
-                if (app.repository.settings.value.blockPopups) {
-                    statusNotice.value = "🛡️ Popup blockiert"
-                    return null
-                }
-                session.loadUri(uri)
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                // Strictly block popup ad tabs
+                statusNotice.value = "🛡️ Popup blockiert"
                 return null
             }
 
@@ -231,9 +256,7 @@ class BrowserActivity : AppCompatActivity() {
 
         geckoSession.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
-                if (!title.isNullOrBlank()) {
-                    currentTitle.value = title
-                }
+                if (!title.isNullOrBlank()) currentTitle.value = title
             }
 
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
@@ -243,8 +266,9 @@ class BrowserActivity : AppCompatActivity() {
 
         geckoSession.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
-                loadProgress.value = 10
+                loadProgress.value = 12
                 autoLaunchedForUrl = null
+                isScanningServers.value = false
                 app.geckoManager.resetPageDetections()
             }
 
@@ -254,6 +278,11 @@ class BrowserActivity : AppCompatActivity() {
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 loadProgress.value = 100
+                app.geckoManager.rescanPage()
+                if (initialSearchQuery.isNotBlank() && !initialSearchSubmitted) {
+                    initialSearchSubmitted = true
+                    triggerSiteSearch(initialSearchQuery)
+                }
             }
         }
 
@@ -269,7 +298,7 @@ class BrowserActivity : AppCompatActivity() {
         lifecycleScope.launch {
             app.geckoManager.detectedStreams.collect { streams ->
                 val settings = app.repository.settings.value
-                if (settings.autoLaunchNativePlayer && streams.isNotEmpty()) {
+                if (settings.autoLaunchNativePlayer && streams.isNotEmpty() && !isScanningServers.value) {
                     val top = streams.first()
                     if (autoLaunchedForUrl != top.url) {
                         autoLaunchedForUrl = top.url
@@ -281,12 +310,7 @@ class BrowserActivity : AppCompatActivity() {
         lifecycleScope.launch {
             app.repository.remoteCommands.collect { cmd ->
                 when (cmd) {
-                    is RemoteCommand.OpenBrowser -> {
-                        isMenuOpen.value = false
-                        isStreamPickerOpen.value = false
-                        updateCursorState()
-                        geckoSession.loadUri(cmd.url)
-                    }
+                    is RemoteCommand.OpenBrowser -> geckoSession.loadUri(cmd.url)
                     is RemoteCommand.PlayStream -> {
                         PlayerActivity.start(
                             context = this@BrowserActivity,
@@ -300,6 +324,26 @@ class BrowserActivity : AppCompatActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun triggerSiteSearch(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        searchQueryText.value = clean
+        statusNotice.value = "🔍 Suche „$clean“ auf dieser Website..."
+        app.geckoManager.submitSiteSearch(clean)
+    }
+
+    private fun triggerScanAllSources() {
+        isScanningServers.value = true
+        statusNotice.value = "📡 Durchsuche alle Streaming-Quellen dieser Seite..."
+        app.geckoManager.scanAllServers()
+        lifecycleScope.launch {
+            delay(8500)
+            isScanningServers.value = false
+            val count = app.geckoManager.detectedStreams.value.size
+            statusNotice.value = if (count > 0) "✅ $count Stream(s) gefunden!" else "Tipp: Wähle eine Quelle oder wechsle kurz in den Web-Modus"
         }
     }
 
@@ -326,74 +370,44 @@ class BrowserActivity : AppCompatActivity() {
         )
     }
 
-    private fun openStreamAction() {
-        val streams = app.geckoManager.detectedStreams.value
-        when {
-            streams.size == 1 -> {
-                isMenuOpen.value = false
-                updateCursorState()
-                launchNativePlayer(streams.first())
-            }
-            streams.size > 1 -> {
-                isMenuOpen.value = false
-                isStreamPickerOpen.value = true
-                updateCursorState()
-            }
-            else -> {
-                Toast.makeText(
-                    this,
-                    "Starte zuerst kurz das Video auf der Website — BetterFlix erkennt den Stream automatisch.",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        }
-    }
-
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
 
-        // Switch seamlessly to Fire TV D-Pad mode when remote navigation keys are pressed
         if (event.action == KeyEvent.ACTION_DOWN && isDpadKey(code) && isTouchMode.value) {
             isTouchMode.value = false
             updateCursorState()
         }
 
+        // MENU button toggles smoothly between TV-Modus (ad-free native UI) and Web-Modus
         if (event.action == KeyEvent.ACTION_DOWN &&
-            (code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_INFO || code == KeyEvent.KEYCODE_BOOKMARK)
+            (code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_INFO)
         ) {
-            if (isStreamPickerOpen.value) {
-                isStreamPickerOpen.value = false
-            } else {
-                isMenuOpen.value = !isMenuOpen.value
-            }
+            isTvHubMode.value = !isTvHubMode.value
             updateCursorState()
             return true
         }
 
+        // PLAY button immediately launches the best detected stream in Media3 4K/Atmos player
         if (event.action == KeyEvent.ACTION_DOWN &&
             (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_MEDIA_PLAY)
         ) {
-            val streams = app.geckoManager.detectedStreams.value
-            if (streams.isNotEmpty()) {
-                openStreamAction()
+            val top = app.geckoManager.detectedStreams.value.firstOrNull()
+            if (top != null) {
+                launchNativePlayer(top)
                 return true
             }
         }
 
         if (code == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) {
             when {
-                isStreamPickerOpen.value -> {
-                    isStreamPickerOpen.value = false
-                    updateCursorState()
-                    return true
-                }
-                isMenuOpen.value -> {
-                    isMenuOpen.value = false
-                    updateCursorState()
-                    return true
-                }
                 inHtmlFullscreen -> {
                     geckoSession.exitFullScreen()
+                    return true
+                }
+                !isTvHubMode.value -> {
+                    // Return from raw Web-Modus back to clean TV-Modus first
+                    isTvHubMode.value = true
+                    updateCursorState()
                     return true
                 }
                 canGoBack.value -> {
@@ -407,7 +421,8 @@ class BrowserActivity : AppCompatActivity() {
             }
         }
 
-        if (!isMenuOpen.value && !isStreamPickerOpen.value && !isTouchMode.value) {
+        // Route D-Pad to virtual cursor ONLY in raw Web-Modus on Fire TV
+        if (!isTvHubMode.value && !isTouchMode.value) {
             if (event.action == KeyEvent.ACTION_DOWN && cursorView.handleKeyDown(code, event)) {
                 return true
             }
@@ -428,43 +443,45 @@ class BrowserActivity : AppCompatActivity() {
     )
 
     private fun updateCursorState() {
-        cursorView.cursorEnabled = !isTouchMode.value && !isMenuOpen.value && !isStreamPickerOpen.value
+        cursorView.cursorEnabled = !isTvHubMode.value && !isTouchMode.value
     }
 
-    @OptIn(ExperimentalLayoutApi::class)
     @Composable
-    private fun BrowserHudOverlay() {
+    private fun SiteHubAndBrowserOverlay() {
+        val tvMode by isTvHubMode.collectAsState()
         val url by currentUrl.collectAsState()
         val title by currentTitle.collectAsState()
         val progress by loadProgress.collectAsState()
         val streams by app.geckoManager.detectedStreams.collectAsState()
+        val cards by app.geckoManager.pageCards.collectAsState()
+        val episodes by app.geckoManager.pageEpisodes.collectAsState()
+        val servers by app.geckoManager.pageServers.collectAsState()
         val blockedCount by app.geckoManager.blockedAdsCount.collectAsState()
-        val settings by app.repository.settings.collectAsState()
-        val menuOpen by isMenuOpen.collectAsState()
-        val pickerOpen by isStreamPickerOpen.collectAsState()
-        val touchMode by isTouchMode.collectAsState()
+        val uBlockStatus by app.geckoManager.uBlockStatus.collectAsState()
+        val scanning by isScanningServers.collectAsState()
         val notice by statusNotice.collectAsState()
+        val query by searchQueryText.collectAsState()
+        val touchMode by isTouchMode.collectAsState()
 
         LaunchedEffect(notice) {
             if (notice != null) {
-                kotlinx.coroutines.delay(2400)
+                delay(3200)
                 statusNotice.value = null
             }
         }
 
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (progress in 1..99) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progress / 100f)
-                        .height(3.dp)
-                        .background(Color(0xFFE50914))
-                        .align(Alignment.TopStart)
-                )
-            }
-
-            // Floating status / Tablet touch quick-controls pill (top-right)
-            if (!menuOpen && !pickerOpen) {
+        if (!tvMode) {
+            // Compact Web-Modus floating bar (top) so user can switch right back to TV-Modus or launch 4K player
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (progress in 1..99) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress / 100f)
+                            .height(3.dp)
+                            .background(Color(0xFFE50914))
+                            .align(Alignment.TopStart)
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -472,280 +489,347 @@ class BrowserActivity : AppCompatActivity() {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (notice != null) {
-                        StatusChip(text = notice!!, bg = Color(0xDD1E293B))
-                    }
                     if (streams.isNotEmpty()) {
-                        StatusChip(
-                            text = if (touchMode) "▶ 4K/Atmos Player (${streams.size})"
-                            else "▶ ${streams.size} Stream(s) • [PLAY/MENÜ] 4K Player",
-                            bg = Color(0xF0E50914),
-                            onClick = if (touchMode) ({ openStreamAction() }) else null
-                        )
-                    } else {
-                        StatusChip(
-                            text = if (touchMode) "🛡️ $blockedCount Ads" else "🛡️ $blockedCount Ads • [MENÜ]",
-                            bg = Color(0xCC0F172A),
-                            onClick = if (touchMode) ({
-                                isMenuOpen.value = true
-                                updateCursorState()
-                            }) else null
+                        SmallPillButton(
+                            icon = Icons.Default.PlayArrow,
+                            label = "4K/Atmos Player (${streams.size})",
+                            accent = true,
+                            onClick = { launchNativePlayer(streams.first()) }
                         )
                     }
-                    if (touchMode) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(Color(0xDD1E293B))
-                                .border(1.dp, Color(0xFF475569), RoundedCornerShape(20.dp))
-                                .clickable {
-                                    isMenuOpen.value = true
-                                    updateCursorState()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Menu, contentDescription = "Menü", tint = Color.White, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Menü", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Browser Action Menu Overlay (Works smoothly with both Fire TV D-Pad & Tablet Touch)
-            if (menuOpen) {
-                val firstFocus = remember { FocusRequester() }
-                LaunchedEffect(Unit) {
-                    runCatching { firstFocus.requestFocus() }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xAA000000))
-                        .clickable {
-                            isMenuOpen.value = false
+                    SmallPillButton(
+                        icon = Icons.Default.Tv,
+                        label = if (touchMode) "TV-Modus" else "TV-Modus [MENÜ]",
+                        accent = false,
+                        onClick = {
+                            isTvHubMode.value = true
                             updateCursorState()
                         }
-                ) {
-                    Column(
+                    )
+                }
+            }
+            return
+        }
+
+        // DEFAULT: Clean, Ad-Free, Native Fire TV & Tablet Smart Hub UI
+        val searchFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            runCatching { searchFocus.requestFocus() }
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(listOf(Color(0xFF0D1322), Color(0xFF070A10)))
+                )
+        ) {
+            val isCompact = maxWidth < 720.dp
+            val gridColumns = if (isCompact) 2 else if (maxWidth < 1020.dp) 3 else 4
+            val hPad = if (isCompact) 16.dp else 32.dp
+
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Loading indicator bar
+                if (progress in 1..99) {
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .background(Color(0xF5101522))
-                            .clickable(enabled = false) {}
-                            .padding(horizontal = 24.dp, vertical = 18.dp)
+                            .fillMaxWidth(progress / 100f)
+                            .height(3.dp)
+                            .background(Color(0xFFE50914))
+                    )
+                }
+
+                // TOP BAR: Back / Home + Native Search Bar + Mode Switch + Adblock Shield
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF101726))
+                        .padding(horizontal = hPad, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = title.ifBlank { "BetterFlix Browser" },
-                                    color = Color.White,
-                                    fontSize = 19.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = url,
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                        SmallPillButton(
+                            icon = Icons.AutoMirrored.Filled.ArrowBack,
+                            label = "Zurück",
+                            onClick = {
+                                if (canGoBack.value) geckoSession.goBack() else finish()
                             }
-                            StatusChip(
-                                text = "🛡️ $blockedCount Ads",
-                                bg = Color(0xFF1E293B)
+                        )
+                        SmallPillButton(
+                            icon = Icons.Default.Home,
+                            label = "Start",
+                            onClick = { finish() }
+                        )
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title.ifBlank { "Website Hub" },
+                                color = Color.White,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${if (uBlockStatus.isNotBlank()) "🛡️ $uBlockStatus • " else ""}🛡️ $blockedCount Ads blockiert • $url",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            HudActionButton(
-                                icon = Icons.Default.PlayArrow,
-                                label = if (streams.isNotEmpty()) "4K/Atmos Player (${streams.size})" else "Kein Stream erkannt",
-                                accent = streams.isNotEmpty(),
-                                modifier = Modifier.focusRequester(firstFocus),
-                                onClick = { openStreamAction() }
-                            )
-
-                            HudActionButton(
-                                icon = Icons.AutoMirrored.Filled.ArrowBack,
-                                label = "Zurück",
-                                onClick = {
-                                    if (canGoBack.value) geckoSession.goBack()
-                                    isMenuOpen.value = false
-                                    updateCursorState()
-                                }
-                            )
-
-                            HudActionButton(
-                                icon = Icons.Default.Refresh,
-                                label = "Neu laden",
-                                onClick = {
-                                    geckoSession.reload()
-                                    isMenuOpen.value = false
-                                    updateCursorState()
-                                }
-                            )
-
-                            HudActionButton(
-                                icon = Icons.Default.Shield,
-                                label = if (settings.adblockEnabled) "Adblock: AN" else "Adblock: AUS",
-                                onClick = {
-                                    app.repository.updateSettings { it.copy(adblockEnabled = !it.adblockEnabled) }
-                                    app.geckoManager.syncConfigToExtension()
-                                    geckoSession.reload()
-                                    isMenuOpen.value = false
-                                    updateCursorState()
-                                }
-                            )
-
-                            HudActionButton(
+                        if (!isCompact) {
+                            SmallPillButton(
                                 icon = Icons.Default.BookmarkAdd,
-                                label = "Als Quelle speichern",
+                                label = "Speichern",
                                 onClick = {
                                     app.repository.addSource(name = title, rawUrl = url)
-                                    statusNotice.value = "⭐ Quelle gespeichert"
-                                    isMenuOpen.value = false
-                                    updateCursorState()
-                                }
-                            )
-
-                            HudActionButton(
-                                icon = Icons.Default.Home,
-                                label = "Startseite",
-                                onClick = { finish() }
-                            )
-
-                            HudActionButton(
-                                icon = Icons.Default.Close,
-                                label = "Schließen",
-                                onClick = {
-                                    isMenuOpen.value = false
-                                    updateCursorState()
+                                    statusNotice.value = "⭐ Als Quelle gespeichert"
                                 }
                             )
                         }
+                        SmallPillButton(
+                            icon = Icons.Default.Refresh,
+                            label = "Neu",
+                            onClick = { geckoSession.reload() }
+                        )
+                        SmallPillButton(
+                            icon = Icons.Default.Language,
+                            label = "Web-Ansicht",
+                            onClick = {
+                                isTvHubMode.value = false
+                                updateCursorState()
+                            }
+                        )
+                    }
+
+                    // BIG NATIVE FIRE TV & TABLET SEARCH BAR (searches inside the current website!)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { searchQueryText.value = it },
+                            placeholder = {
+                                Text(
+                                    "Serie oder Film auf dieser Website suchen (OK für Tastatur / Sprache)...",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFFE50914))
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { triggerSiteSearch(query) }),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(searchFocus),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedContainerColor = Color(0xFF0A0F1A),
+                                unfocusedContainerColor = Color(0xFF0A0F1A),
+                                focusedBorderColor = Color(0xFFE50914),
+                                unfocusedBorderColor = Color(0xFF334155)
+                            )
+                        )
+
+                        SmallPillButton(
+                            icon = Icons.Default.Search,
+                            label = "Suchen",
+                            accent = true,
+                            onClick = { triggerSiteSearch(query) }
+                        )
+
+                        if (servers.isNotEmpty() || streams.isNotEmpty()) {
+                            SmallPillButton(
+                                icon = Icons.Default.Radar,
+                                label = if (scanning) "Scanne..." else "Quellen scannen",
+                                accent = streams.isEmpty(),
+                                onClick = { triggerScanAllSources() }
+                            )
+                        }
+                    }
+
+                    if (notice != null) {
+                        Text(
+                            text = notice!!,
+                            color = Color(0xFF38BDF8),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
-            }
 
-            // Detected Streams Picker Modal
-            if (pickerOpen) {
-                val listFocus = remember { FocusRequester() }
-                LaunchedEffect(Unit) {
-                    runCatching { listFocus.requestFocus() }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xCC000000))
-                        .clickable {
-                            isStreamPickerOpen.value = false
-                            updateCursorState()
-                        },
-                    contentAlignment = Alignment.Center
+                // MAIN SCROLLABLE NATIVE TV/TABLET CONTENT
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = hPad, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(22.dp)
                 ) {
-                    Surface(
-                        color = Color(0xFF121826),
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier
-                            .fillMaxWidth(0.8f)
-                            .border(1.dp, Color(0xFF334155), RoundedCornerShape(18.dp))
-                            .clickable(enabled = false) {}
-                    ) {
-                        Column(modifier = Modifier.padding(24.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                    // 1. DIRECT PLAYABLE STREAMS (4K / Dolby Atmos Media3 Ready!)
+                    if (streams.isNotEmpty()) {
+                        item {
+                            Column {
                                 Text(
-                                    text = "Erkannte Video-Streams (Media3 4K / Atmos)",
-                                    color = Color.White,
-                                    fontSize = 19.sp,
+                                    text = "▶ Abspielbare Streams — Direkt im 4K / Dolby Atmos Player starten (${streams.size})",
+                                    color = Color(0xFF4ADE80),
+                                    fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold
                                 )
-                                HudActionButton(
-                                    icon = Icons.Default.Close,
-                                    label = "Schließen",
-                                    onClick = {
-                                        isStreamPickerOpen.value = false
-                                        updateCursorState()
+                                Spacer(modifier = Modifier.height(10.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    items(streams) { stream ->
+                                        StreamLaunchCard(
+                                            stream = stream,
+                                            onClick = { launchNativePlayer(stream) }
+                                        )
                                     }
-                                )
+                                }
                             }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Wähle einen Stream — Sprache, Untertitel, Fortschritt & Atmos-Passthrough werden automatisch angewendet.",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 13.sp
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
+                        }
+                    }
 
-                            LazyColumn(
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.height(300.dp)
-                            ) {
-                                items(streams) { stream ->
-                                    var focused by remember { mutableStateOf(false) }
-                                    val scale by animateFloatAsState(if (focused) 1.02f else 1f, label = "streamScale")
-                                    val isFirst = streams.firstOrNull() == stream
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .graphicsLayer { scaleX = scale; scaleY = scale }
-                                            .then(if (isFirst) Modifier.focusRequester(listFocus) else Modifier)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (focused) Color(0xFFE50914) else Color(0xFF1E293B))
-                                            .border(
-                                                width = if (focused) 2.dp else 1.dp,
-                                                color = if (focused) Color.White else Color(0xFF334155),
-                                                shape = RoundedCornerShape(12.dp)
-                                            )
-                                            .onFocusChanged { focused = it.isFocused }
-                                            .focusable()
-                                            .clickable {
-                                                isStreamPickerOpen.value = false
-                                                updateCursorState()
-                                                launchNativePlayer(stream)
+                    // 2. DETECTED STREAMING SERVERS / HOSTERS / MIRRORS ON THIS PAGE
+                    if (servers.isNotEmpty()) {
+                        item {
+                            Column {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "📡 Streaming-Quellen / Server dieser Seite (${servers.size})",
+                                        color = Color.White,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (scanning) {
+                                        CircularProgressIndicator(
+                                            color = Color(0xFFE50914),
+                                            strokeWidth = 2.5.dp,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(servers) { srv ->
+                                        ServerOptionCard(
+                                            server = srv,
+                                            onClick = {
+                                                statusNotice.value = "📡 Lade Quelle „${srv.label}“..."
+                                                app.geckoManager.activateServerOption(srv.id)
                                             }
-                                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = stream.qualityHint.ifBlank { "Video Stream" },
-                                                color = Color.White,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 16.sp
-                                            )
-                                            Text(
-                                                text = stream.url,
-                                                color = if (focused) Color(0xFFFFE4E6) else Color(0xFF94A3B8),
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. DETECTED SEASONS & EPISODES
+                    if (episodes.isNotEmpty()) {
+                        item {
+                            Column {
+                                Text(
+                                    text = "📺 Staffeln & Folgen (${episodes.size})",
+                                    color = Color.White,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(episodes) { ep ->
+                                        EpisodeChipCard(
+                                            episode = ep,
+                                            onClick = {
+                                                statusNotice.value = "📺 Öffne ${ep.label}..."
+                                                geckoSession.loadUri(ep.url)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. SEARCH RESULTS & PAGE MEDIA CARDS (Responsive Poster Grid)
+                    if (cards.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "🎬 Gefundene Serien & Filme (${cards.size})",
+                                color = Color.White,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        val rows = cards.chunked(gridColumns)
+                        items(rows) { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                rowItems.forEach { card ->
+                                    MediaPosterCard(
+                                        item = card,
+                                        referer = url,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            statusNotice.value = "🎬 Öffne „${card.title}“..."
+                                            geckoSession.loadUri(card.url)
                                         }
-                                        Icon(
-                                            imageVector = Icons.Default.PlayArrow,
-                                            contentDescription = null,
-                                            tint = Color.White
+                                    )
+                                }
+                                repeat(gridColumns - rowItems.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    } else if (streams.isEmpty() && servers.isEmpty() && episodes.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xFF121826))
+                                    .border(1.dp, Color(0xFF243047), RoundedCornerShape(16.dp))
+                                    .padding(28.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    if (progress in 1..99) {
+                                        CircularProgressIndicator(color = Color(0xFFE50914))
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        Text("Lade Seite & prüfe Quellen (werbefrei)...", color = Color.White, fontSize = 15.sp)
+                                    } else {
+                                        Text(
+                                            text = "Nutze oben die Suchleiste für Serien & Filme oder wechsle kurz auf „Web-Ansicht“.",
+                                            color = Color(0xFFCBD5E1),
+                                            fontSize = 15.sp
+                                        )
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        SmallPillButton(
+                                            icon = Icons.Default.Language,
+                                            label = "In Web-Ansicht wechseln",
+                                            accent = true,
+                                            onClick = {
+                                                isTvHubMode.value = false
+                                                updateCursorState()
+                                            }
                                         )
                                     }
                                 }
@@ -758,34 +842,179 @@ class BrowserActivity : AppCompatActivity() {
     }
 
     @Composable
-    private fun StatusChip(text: String, bg: Color, onClick: (() -> Unit)? = null) {
-        val base = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(bg)
-            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
-            .padding(horizontal = 12.dp, vertical = 7.dp)
-        Box(modifier = base) {
-            Text(text = text, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    private fun StreamLaunchCard(stream: DetectedStream, onClick: () -> Unit) {
+        var focused by remember { mutableStateOf(false) }
+        val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "streamCard")
+        Row(
+            modifier = Modifier
+                .width(290.dp)
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (focused) Color(0xFFE50914) else Color(0xFF143524))
+                .border(
+                    width = if (focused) 2.5.dp else 1.5.dp,
+                    color = if (focused) Color.White else Color(0xFF22C55E),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                .onFocusChanged { focused = it.isFocused }
+                .focusable()
+                .clickable(onClick = onClick)
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stream.qualityHint.ifBlank { "Direkter Stream" },
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                Text(
+                    text = stream.url.substringAfter("://").take(38),
+                    color = Color(0xFFDCFCE7),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 
     @Composable
-    private fun HudActionButton(
-        icon: ImageVector,
-        label: String,
-        accent: Boolean = false,
+    private fun ServerOptionCard(server: WebServerOption, onClick: () -> Unit) {
+        var focused by remember { mutableStateOf(false) }
+        val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "srvCard")
+        val bg = when {
+            focused -> Color(0xFFE50914)
+            server.isActive -> Color(0xFF1E3A5F)
+            else -> Color(0xFF1A2234)
+        }
+        Row(
+            modifier = Modifier
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .clip(RoundedCornerShape(12.dp))
+                .background(bg)
+                .border(
+                    width = if (focused) 2.dp else 1.dp,
+                    color = if (focused) Color.White else Color(0xFF334155),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                .onFocusChanged { focused = it.isFocused }
+                .focusable()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(server.label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            if (server.languageHint.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF0F172A))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(server.languageHint, color = Color(0xFF38BDF8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun EpisodeChipCard(episode: WebEpisodeItem, onClick: () -> Unit) {
+        var focused by remember { mutableStateOf(false) }
+        val scale by animateFloatAsState(if (focused) 1.06f else 1f, label = "epCard")
+        val bg = when {
+            focused -> Color(0xFFE50914)
+            episode.isActive -> Color(0xFF7F1D1D)
+            else -> Color(0xFF1A2234)
+        }
+        Box(
+            modifier = Modifier
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .clip(RoundedCornerShape(12.dp))
+                .background(bg)
+                .border(
+                    width = if (focused) 2.dp else 1.dp,
+                    color = if (focused) Color.White else Color(0xFF334155),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                .onFocusChanged { focused = it.isFocused }
+                .focusable()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Text(
+                text = episode.label,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
+    }
+
+    @Composable
+    private fun MediaPosterCard(
+        item: WebSearchItem,
+        referer: String,
         modifier: Modifier = Modifier,
         onClick: () -> Unit
     ) {
         var focused by remember { mutableStateOf(false) }
-        val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "hudBtn")
+        val scale by animateFloatAsState(if (focused) 1.04f else 1f, label = "posterCard")
+        Column(
+            modifier = modifier
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (focused) Color(0xFF1F2937) else Color(0xFF121826))
+                .border(
+                    width = if (focused) 2.5.dp else 1.dp,
+                    color = if (focused) Color(0xFFE50914) else Color(0xFF243047),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                .onFocusChanged { focused = it.isFocused }
+                .focusable()
+                .clickable(onClick = onClick)
+        ) {
+            RemotePosterImage(
+                url = item.imageUrl,
+                referer = referer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 10f)
+            )
+            Text(
+                text = item.title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(10.dp)
+            )
+        }
+    }
+
+    @Composable
+    private fun SmallPillButton(
+        icon: ImageVector,
+        label: String,
+        accent: Boolean = false,
+        onClick: () -> Unit
+    ) {
+        var focused by remember { mutableStateOf(false) }
+        val scale by animateFloatAsState(if (focused) 1.06f else 1f, label = "pillBtn")
         val bg = when {
             focused -> Color(0xFFE50914)
             accent -> Color(0xFF991B1B)
             else -> Color(0xFF1E293B)
         }
         Row(
-            modifier = modifier
+            modifier = Modifier
                 .graphicsLayer { scaleX = scale; scaleY = scale }
                 .clip(RoundedCornerShape(10.dp))
                 .background(bg)
@@ -797,12 +1026,12 @@ class BrowserActivity : AppCompatActivity() {
                 .onFocusChanged { focused = it.isFocused }
                 .focusable()
                 .clickable(onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(imageVector = icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text(text = label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
     }
 
@@ -814,11 +1043,13 @@ class BrowserActivity : AppCompatActivity() {
     companion object {
         private const val EXTRA_URL = "extra_url"
         private const val EXTRA_TITLE = "extra_title"
+        private const val EXTRA_INITIAL_SEARCH = "extra_initial_search"
 
-        fun start(context: Context, url: String, title: String = "") {
+        fun start(context: Context, url: String, title: String = "", initialSearch: String = "") {
             val intent = Intent(context, BrowserActivity::class.java).apply {
                 putExtra(EXTRA_URL, url)
                 putExtra(EXTRA_TITLE, title)
+                if (initialSearch.isNotBlank()) putExtra(EXTRA_INITIAL_SEARCH, initialSearch)
             }
             context.startActivity(intent)
         }

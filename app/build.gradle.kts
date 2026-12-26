@@ -12,18 +12,18 @@ android {
         applicationId = "com.betterflix.tv"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    // Build separate lean APKs for 32-bit Fire TV Sticks (armeabi-v7a) and 64-bit Fire TV Sticks (arm64-v8a)
+    // Build separate lean APKs for 32-bit Fire TV Sticks (armeabi-v7a), 64-bit Fire TV Sticks/Tablets (arm64-v8a), and PC Emulator (x86_64)
     splits {
         abi {
             isEnable = true
             reset()
-            include("armeabi-v7a", "arm64-v8a")
+            include("armeabi-v7a", "arm64-v8a", "x86_64")
             isUniversalApk = false
         }
     }
